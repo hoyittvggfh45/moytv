@@ -1,0 +1,387 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'episode_source_cache.dart';
+import 'fixad_algorithm.dart';
+import 'local_media_proxy.dart';
+
+/// 智能去广告开关（FIXAD）：全局单布尔，键名与 DS 侧 Pref 键
+/// 逐字一致（`m3u8FixAd`），**默认关**。规则全内置于
+/// [fixAdM3u8Ai] 的 Dart 移植（指纹表硬编码），无远程下发、
+/// 无用户可编辑规则、无分站开关——与交接口径一致。
+/// 形态照本树 AdBlockPreference：SharedPreferences 持久化 +
+/// ValueNotifier 同步可读（播放菜单/设置页/收口共用一份）。
+class FixAdPreference {
+  FixAdPreference._();
+
+  static const String enabledKey = 'm3u8FixAd';
+
+  static final ValueNotifier<bool> enabledListenable = ValueNotifier<bool>(
+    false,
+  );
+
+  static Future<bool> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final value = prefs.getBool(enabledKey) ?? false;
+    enabledListenable.value = value;
+    return value;
+  }
+
+  static Future<void> setEnabled(bool enabled) async {
+    enabledListenable.value = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(enabledKey, enabled);
+  }
+}
+
+/// m3u8 智能去广告服务（DS FIXAD 的本树等价实现，机制照
+/// 鸿蒙交接 FIXAD-M3U8-DESIGN，宿主换成本树件）：
+/// - 清单清洗走 [fixAdM3u8Ai] 的 Dart 移植（不用 QJS：本树
+///   QuickJS 桥的同步 request 只回正文串、无响应头无跳转控制，
+///   算法的 302 探针安全阀会失效；且桥仅 Android 可用）；
+/// - 路由挂在本树既有本机网关 [LocalMediaProxy] 上（/fixad），
+///   端口随网关漂移（9978–9998）、永不落盘；
+/// - 播放收口在 [EpisodeSourceCache] 的取源出口统一过
+///   [applyToSource]（全播放面共用一处，下载链不经缓存、不套）。
+///
+/// 降级三级（去广告永不阻断播放）：
+/// 1. 收口闸：开关关/非 http/回环本机地址/非显式 .m3u8/网关
+///    未起 → 原样返回，不改写；
+/// 2. 路由闸：算法失败/超时/结果非法/非 GET → 302 到本机代理
+///    的 /r/ 会话透传原清单；
+/// 3. 终端兜底：被包裹的源经播放页失败路径 invalidate 后，
+///    下一次取源对该原始地址一次性免包裹直连（放带广告原片），
+///    标记用后即销（见 [noteInvalidated]）。
+class FixAdService {
+  FixAdService._();
+  static final FixAdService instance = FixAdService._();
+
+  /// 本树取流默认 UA（与 drama_site_content 的站点取数口径一致）：
+  /// 调用方请求头没带 UA 时补上，带了的以调用方为准。
+  static const _defaultUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+
+  /// 算法整体超时：原版 QJS 池 callTimeout 60s、单次 req 10s；
+  /// 本树移植版单次取数 10s（见 [_httpFetch]），整体以 30s 封顶，
+  /// 超时即走路由闸透传，不让清洗拖住起播。
+  static const _processTimeout = Duration(seconds: 30);
+
+  // ============ 取数（算法 req 的 Dart 宿主实现） ============
+
+  /// 默认取数：dart:io HttpClient（走应用级 HttpOverrides，与全树
+  /// 取数同路）。单次 10s 超时；[followRedirects] 关时不跟随跳转
+  /// 且保留响应头（302 探针用）。任何失败抛错，由算法/服务层
+  /// 按降级口径接住。
+  static Future<FixAdFetchResponse> _httpFetch(
+    String url,
+    Map<String, String> headers, {
+    required bool followRedirects,
+  }) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final request = await client
+          .getUrl(Uri.parse(url))
+          .timeout(const Duration(seconds: 10));
+      request.followRedirects = followRedirects;
+      request.maxRedirects = 5;
+      var hasUa = false;
+      headers.forEach((key, value) {
+        if (key.toLowerCase() == 'user-agent') hasUa = true;
+        request.headers.set(key, value);
+      });
+      if (!hasUa) {
+        request.headers.set(HttpHeaders.userAgentHeader, _defaultUserAgent);
+      }
+      final response = await request.close().timeout(
+        const Duration(seconds: 10),
+      );
+      final bytes = await response
+          .fold<List<int>>(<int>[], (acc, chunk) {
+            acc.addAll(chunk);
+            return acc;
+          })
+          .timeout(const Duration(seconds: 10));
+      final flat = <String, String>{};
+      response.headers.forEach((name, values) {
+        if (values.isNotEmpty) flat[name.toLowerCase()] = values.first;
+      });
+      return (
+        statusCode: response.statusCode,
+        headers: flat,
+        body: utf8.decode(bytes, allowMalformed: true),
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 测试注入口：替换取数实现（生产恒为 [_httpFetch]）。
+  @visibleForTesting
+  static FixAdFetcher fetchOverride = _httpFetch;
+
+  static FixAdFetcher get _fetch => fetchOverride;
+
+  // ============ /fixad 路由 ============
+
+  /// 点播清单内容不变：LRU 结果缓存防重载/切内核重进全屏时重跑
+  /// 算法（32 项 / 10 分钟 TTL，与 DS 同口径，无磁盘持久化）。
+  static const _cacheMax = 32;
+  static const _cacheTtl = Duration(minutes: 10);
+  final _cache = <String, (DateTime, String)>{};
+
+  /// 同 URL 并发去重（播放器重试/多请求窗口防重复计算）。
+  final _inflight = <String, Future<FixAdCleanResult>>{};
+
+  /// 处理一条 /fixad 请求。[passthroughUrlFor] 由网关注入：把
+  /// 原始地址+请求头包成本机代理 /r/ 会话地址（降级 302 的去处），
+  /// 网关未就绪时回 null（本服务退而 302 到原始地址直连）。
+  Future<void> handle(
+    HttpRequest req, {
+    required String? Function(String url, Map<String, String> headers)
+    passthroughUrlFor,
+  }) async {
+    final url = req.uri.queryParameters['url'] ?? '';
+    final headersRaw = req.uri.queryParameters['headers'] ?? '{}';
+    // 信任边界：网关绑回环，url 只放行 http(s)——防本地文件读取。
+    if (url.isEmpty ||
+        !(url.startsWith('http://') || url.startsWith('https://'))) {
+      req.response.statusCode = 400;
+      req.response.write('bad url');
+      return;
+    }
+    Map<String, String> headers;
+    try {
+      headers = _parseHeaders(headersRaw);
+    } catch (_) {
+      headers = const {};
+    }
+    // 非 GET（HEAD 等）不跑清洗，直接透传
+    if (req.method != 'GET') {
+      _redirectPassthrough(req, url, headers, passthroughUrlFor);
+      return;
+    }
+
+    final key = '$url\n${jsonEncode(headers)}';
+    final hit = _cache[key];
+    if (hit != null && DateTime.now().isBefore(hit.$1.add(_cacheTtl))) {
+      await _writeM3u8(req, hit.$2);
+      return;
+    }
+
+    try {
+      final result = await (_inflight[key] ??= _process(url, headers))
+          .whenComplete(() => _inflight.remove(key));
+      final out = result.text;
+      // 电视清单规避：无 #EXT-X-ENDLIST 的滚动窗口不缓存（每次
+      // 必须拉实时清单，LRU 会把滚动窗口钉死）、不统计，原文直出
+      // （算法侧同谓词已跳过清洗，这里决定不缓存）。
+      if (isLivePlaylist(out)) {
+        debugPrint('[fixad] live playlist, pass-through: $url');
+        await _writeM3u8(req, out);
+        return;
+      }
+      _cache[key] = (DateTime.now(), out);
+      while (_cache.length > _cacheMax) {
+        _cache.remove(_cache.keys.first);
+      }
+      if (result.removedTs > 0) {
+        // DS 侧此处弹 toast 感知拦截；本树无服务层可达的全局
+        // toast（PlayerToast 需播放器 overlay），只记日志。
+        debugPrint(
+          '[fixad] 智能去广告：拦截 ${result.removedTs} 条，'
+          '共 ${_fmtSec(result.removedSec)} 秒 ← $url',
+        );
+      }
+      await _writeM3u8(req, out);
+    } catch (e) {
+      debugPrint('[fixad] degrade to passthrough: $e');
+      _redirectPassthrough(req, url, headers, passthroughUrlFor);
+    }
+  }
+
+  /// 电视（滚动窗口）清单判定：媒体清单（有 #EXTINF）且无
+  /// #EXT-X-ENDLIST。与算法内电视守卫同谓词（双端各判：算法端
+  /// 决定跳过清洗、此处决定不缓存）。master（无 EXTINF）不算
+  /// 电视：清洗层对其嵌套跟进/绝对化照常处理。
+  static bool isLivePlaylist(String m3u8) =>
+      m3u8.contains('#EXTINF') && !m3u8.contains('#EXT-X-ENDLIST');
+
+  Future<FixAdCleanResult> _process(
+    String url,
+    Map<String, String> headers,
+  ) async {
+    final result = await fixAdM3u8Ai(
+      url,
+      headers,
+      fetch: _fetch,
+    ).timeout(_processTimeout);
+    if (result.text.isEmpty || !result.text.contains('#EXTM3U')) {
+      throw StateError('fixad result invalid');
+    }
+    for (final line in result.logs) {
+      debugPrint('[fixad] $line');
+    }
+    return result;
+  }
+
+  static String _fmtSec(double sec) =>
+      sec % 1 == 0 ? '${sec.toInt()}' : sec.toStringAsFixed(1);
+
+  Future<void> _writeM3u8(HttpRequest req, String body) async {
+    req.response
+      ..statusCode = 200
+      ..headers.set(
+        HttpHeaders.contentTypeHeader,
+        'application/vnd.apple.mpegurl',
+      )
+      ..headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+    req.response.write(body);
+  }
+
+  /// 302 到本机代理透传（路由闸）；透传地址拿不到时退而 302 到
+  /// 原始地址本身（播放器直连上游，带广告但能播）。
+  void _redirectPassthrough(
+    HttpRequest req,
+    String url,
+    Map<String, String> headers,
+    String? Function(String url, Map<String, String> headers) passthroughUrlFor,
+  ) {
+    final target = passthroughUrlFor(url, headers) ?? url;
+    req.response.redirect(Uri.parse(target), status: 302);
+  }
+
+  static Map<String, String> _parseHeaders(String raw) {
+    if (raw.isEmpty) return const {};
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return const {};
+    return decoded.map((k, v) => MapEntry(k.toString(), v?.toString() ?? ''));
+  }
+
+  /// 测试收尾：清缓存与在途表，避免用例间串扰。
+  @visibleForTesting
+  void resetForTest() {
+    _cache.clear();
+    _inflight.clear();
+    _bypassOnce.clear();
+    _wrappedRaw.clear();
+  }
+
+  // ============ 播放收口（EpisodeSourceCache 取源出口消费） ============
+
+  /// 上游地址是否显式 m3u8（口径与 DS applyProxy 的 _proxyTypeOf
+  /// 一致：去 query 后缀判 .m3u8）。
+  static bool isM3u8Url(String url) {
+    final lower = url.toLowerCase().split('?').first;
+    return lower.endsWith('.m3u8') || lower.contains('.m3u8');
+  }
+
+  /// 包裹任意播放 URL 为 /fixad 代理地址（不做 m3u8 判定）。静态
+  /// 纯函数：收口与单测共用，端口运行期取值永不持久化。
+  static String buildFixAdUrl(
+    String url,
+    Map<String, String> headers,
+    int port,
+  ) {
+    return 'http://127.0.0.1:$port/fixad'
+        '?url=${Uri.encodeComponent(url)}'
+        '&headers=${Uri.encodeComponent(jsonEncode(headers))}';
+  }
+
+  /// 包裹单个播放 URL；**非 m3u8 返回 null**（调用方据此跳过）。
+  static String? wrapFixAdUrl(
+    String url,
+    Map<String, String> headers,
+    int port,
+  ) => isM3u8Url(url) ? buildFixAdUrl(url, headers, port) : null;
+
+  /// 已包裹地址 → 原始地址（终端兜底的标记反查表，上限 64 条，
+  /// 与取源缓存容量同量级，溢出淘汰最旧）。
+  final _wrappedRaw = <String, String>{};
+
+  /// 一次性免包裹标记（原始地址集）：被包裹的源播放失败后置入，
+  /// 下一次该地址的收口直接放行原样，标记随用随销。
+  final _bypassOnce = <String>{};
+
+  /// 播放页失败路径的回告（终端兜底，三级降级之三）：[source] 是
+  /// 刚被 invalidate 的已交付源；若它正是 /fixad 包裹形态，把其
+  /// 原始地址记入一次性免包裹集——随后的 refresh 重取将直连原
+  /// 地址播放（带广告原片），与 DS 的 rawUrl 直连自愈同义。
+  void noteInvalidated(EpisodeSource? source) {
+    if (source == null) return;
+    final raw = _wrappedRaw[source.url];
+    if (raw != null) _bypassOnce.add(raw);
+    for (final variant in source.variants) {
+      final variantRaw = _wrappedRaw[variant.url];
+      if (variantRaw != null) _bypassOnce.add(variantRaw);
+    }
+  }
+
+  /// 取源收口：开关开 + 直链 http(s) + 非回环 + 显式 .m3u8 时，
+  /// 把主地址与各 variant 包成本机 /fixad 地址；其余情形**原样
+  /// 返回同一实例**（开关关时零变化，含对象恒等）。全程吞错：
+  /// 收口自身任何异常都回原源，绝不让去广告挡住取源。
+  Future<EpisodeSource> applyToSource(EpisodeSource source) async {
+    try {
+      if (!await FixAdPreference.load()) return source;
+      final url = source.url;
+      if (!url.startsWith('http')) return source;
+      // 本机回环地址主动豁免：已是本机代理会话（/r/、/h/）或本地
+      // 文件转出地址，再进 /fixad 只会多一跳且基准必错位；其清单
+      // 由代理内的既有过滤层（B1）按其口径处理。
+      final uri = Uri.tryParse(url);
+      if (uri == null) return source;
+      if (uri.host == '127.0.0.1' || uri.host == 'localhost') return source;
+      if (!isM3u8Url(url)) return source;
+      // 一次性免包裹（终端兜底已触发）：放行原样并销标记。
+      if (_bypassOnce.remove(url)) {
+        debugPrint('[fixad] terminal fallback, play raw once: $url');
+        return source;
+      }
+      final proxy = LocalMediaProxy.instance;
+      if (!await proxy.ensureStarted()) return source;
+      final port = proxy.port;
+      if (port == null) return source;
+
+      String wrap(String raw) {
+        final wrapped = buildFixAdUrl(raw, source.headers, port);
+        _wrappedRaw[wrapped] = raw;
+        while (_wrappedRaw.length > 64) {
+          _wrappedRaw.remove(_wrappedRaw.keys.first);
+        }
+        return wrapped;
+      }
+
+      final wrappedUrl = wrap(url);
+      final wrappedVariants = [
+        for (final variant in source.variants)
+          EpisodeVariant(
+            name: variant.name,
+            url: variant.url.startsWith('http') ? wrap(variant.url) : variant.url,
+            keyHex: variant.keyHex,
+            height: variant.height,
+          ),
+      ];
+      return EpisodeSource(
+        wrappedUrl,
+        source.keyHex,
+        wrappedVariants,
+        source.vertical,
+        source.subs,
+        source.headers,
+        // 原始链接（播放地址弹窗展示）：已有值（站源代理映射留的）
+        // 不覆盖，保持指向最原始直链；官方链为空时记本次包裹前
+        // 的地址。
+        source.originalUrl.isNotEmpty ? source.originalUrl : url,
+        source.forceMpv,
+      );
+    } catch (e) {
+      debugPrint('[fixad] applyToSource skipped: $e');
+      return source;
+    }
+  }
+}

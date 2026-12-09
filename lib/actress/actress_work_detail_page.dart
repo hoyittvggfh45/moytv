@@ -1,0 +1,3779 @@
+import 'dart:async';
+import 'dart:io' show File;
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+
+import '../cloud_drive/auto_offline.dart';
+import '../cloud_drive/cloud_115_offline.dart'
+    show pan115CodeKeyOf, pan115ExtractCode, pan115FileForCode;
+import '../cloud_drive/cloud_drive_factory.dart';
+import '../cloud_drive/cloud_drive_settings.dart';
+import '../cloud_drive/cloud_providers.dart'
+    show CloudDriveException, pan115IsVip;
+import '../cloud_drive/drive_code_play.dart';
+import '../cloud_drive/magnet_offline.dart';
+import '../cloud_drive/magnet_play.dart';
+import '../models/media_item.dart' show Chapter, MediaItem;
+import '../pages/hongguo_login_page.dart';
+import '../pages/kernel_player_page.dart' show KernelPlayerPage;
+import '../services/cultivation.dart' show CultivationCategory;
+import '../services/episode_source_cache.dart' show EpisodeSource;
+import '../services/library_store.dart' show LibraryStore;
+import '../services/shelf_store.dart' show ShelfStore;
+import '../services/local_media_proxy.dart' show LocalMediaProxy;
+import '../services/native_player.dart' show NativePlayer;
+import '../services/player_history.dart' show PlayerHistory;
+import '../services/playback_resume.dart' show PlaybackResume;
+import 'actress_avatar.dart';
+import 'actress_adapter_http.dart'
+    show FeedProbeFetch, feedProbePlayable, probeStreamHead;
+import 'actress_adapter_repository.dart' show AppRepository;
+import 'actress_adapter_store.dart' show LocalStore;
+import 'actress_error_text.dart';
+import 'actress_inline_player.dart';
+import 'actress_crosssite_probe.dart'
+    show
+        CrossSiteLine,
+        CrossSiteProbeResult,
+        CrossSiteProbeService,
+        CrossSiteRowPlan,
+        CrossSiteVersion,
+        planCrossSiteRows;
+import 'actress_javdb_api.dart';
+import 'actress_javdb_image.dart';
+import 'actress_line_cache.dart';
+import 'actress_line_reservation.dart';
+import 'javdb_detail_sections.dart';
+import 'actress_still_capture.dart';
+import 'actress_library_db.dart' show ActressLibraryDbFallback;
+import 'actress_magnet_state.dart';
+import 'actress_magnet_web_sources.dart';
+import 'actress_models.dart' show actressCanonicalCode, actressNameKey;
+import 'actress_neon.dart';
+import 'actress_online_parse.dart' show OnlineDetailInfo, OnlineVideoCard;
+import 'actress_online_sources.dart';
+import 'actress_py_lines.dart';
+import 'code_meta_section.dart' show loadCodeMetaForDrama;
+import 'whos_fallback.dart' show whosSourceId;
+import '../widgets/series_detail/moyi_detail_theme.dart'
+    show MoyiGradientButton;
+import '../widgets/watch_together_entry.dart' show openWatchTogether;
+import 'package:moyi/widgets/xp/xp_dialog.dart';
+
+// whosSourceId 只用于本地库番号元数据（code_meta_section 的
+// 三站元数据按 whos 源 id 索引），是本地库数据管线，不是
+// 在线 who's 线路（2026-11-27 已按令删除，见 _appendOnlineLines）。
+
+/// 一条已取到的可播目标：直链 + 播放请求头。
+class ActressPlayTarget {
+  const ActressPlayTarget(this.url, [this.headers = const {}]);
+
+  final String url;
+  final Map<String, String> headers;
+}
+
+/// 起播前地址加工（生产走本地代理带头，测试可注入直通）。
+typedef ActressPlayUrlPrep =
+    Future<String> Function(String url, Map<String, String> headers);
+
+enum _LineStatus { searching, ready, failed, empty }
+
+/// 详情页里的一条播放线路：本地库线路开页即 ready；在线线路
+/// （123AV / PH）打开详情后按番号后台搜，搜到才 ready。
+/// 取流结果按线缓存，海报竞速共用同一份 resolver 期约，不
+/// 重复取。线路列表自 2026-11-27 起不上屏（用户令隐藏），
+/// 线路只作竞速与自动换线的内部结构，状态文案不上屏。
+class _Line {
+  _Line({required this.id, required this.label, this.target, this.resolver})
+    : status = target != null ? _LineStatus.ready : _LineStatus.searching;
+
+  final String id;
+  final String label;
+  ActressPlayTarget? target;
+  final Future<ActressPlayTarget?> Function()? resolver;
+  Future<ActressPlayTarget?>? resolveFuture;
+  _LineStatus status;
+  var verified = false;
+  var nowPlaying = false;
+  String note = '';
+
+  Future<ActressPlayTarget?> resolve() {
+    final current = target;
+    if (current != null) return Future.value(current);
+    return resolveFuture ??= () async {
+      final found = await resolver?.call();
+      if (found != null) target = found;
+      return found;
+    }();
+  }
+}
+
+/// 作品详情页（2026-11-27 用户令，照 AvPlay 本尊版式 + 本
+/// App 口径）：
+///
+/// 钉顶栏（小海报 + 番号 + 标题，右侧搜索/更多）→ 大海报区
+/// （毛玻璃底 + 海报，海报正中央圆形播放键；点海报在**页内
+/// 起播**，海报区原地变播放器钉顶，下方照常滚动，不跳播放
+/// 器页）→ 大标题（旁带「翻译」切换：JavDB 给了原名/译名
+/// 才出，没数据不出）→ 信息卡（番号可点复制 / 发行日期 /
+/// 长度 / 制作商 / 系列 / 导演 / 评分——评分只认 JavDB 接口
+/// 真数据，没数据不显示、不编；右上评分缎带同理）→ 简介
+/// （有才显示）→ 相关分类 chips → 演员区（全部演员含男演
+/// 员，头像本地库优先、JavDB 补）→ 剧照区（横滑 + 全部 N；
+/// 来源：在线详情页自带剧照、JavDB 预览图；两者都没有时走
+/// 截帧兜底——在线解析验活拿到流后无头截帧、缓存回填，见
+/// actress_still_capture.dart；再没有就不显示）→ 下载链接
+/// （只有 JavDB 真返回磁力才出；2026-11-27 改令：打开页
+/// 拿到链接就自动提交 115 离线一条最优的，不用点，点按
+/// 提交保留为手动兜底、长按复制；同日续令加磁力播放：
+/// 区顶主入口/每行播放钮经 115 离线落盘后页内直接播网
+/// 盘那一份，等待状态实显、可取消等待；115 会员状态读
+/// 得到且在期才贴「115 网盘 · 会员」标）→ 她们还演出过
+/// （本地库按演员查，JavDB actor_movies 填空位）→ 你可能
+/// 也喜欢（本地库相关作品，JavDB relative_movies 填空位）。
+/// 播放线路不上屏（2026-11-27 用户令隐藏）：海报键背后自
+/// 动竞速——网盘（115 里已有的成品）＋在线源＋本地女优库
+/// 三池全部线路同尺验活、谁先验活谁先播，总闸 40 秒；全
+/// 灭在播放区显示「暂无可播线
+/// 路」，绝不无限转圈。裁决：AvPlay 的「在线平台」行与隐
+/// 藏令相撞，以隐藏令为准，不摆平台行。
+class ActressWorkDetailPage extends StatefulWidget {
+  const ActressWorkDetailPage.local({
+    super.key,
+    required String vodId,
+    required this.fallback,
+    required this.repository,
+    this.onlineFetch,
+    this.javdbClient,
+    this.javdbProbeService,
+    this.stillCapturer,
+    this.stillCache,
+    this.probeFetch,
+    this.playerFactory,
+    this.playUrlPrep,
+    this.lineCache,
+    this.lineReservation,
+    this.magnetOffline,
+    this.autoOffline,
+    this.drivePlayFinder,
+    this.magnetPlay,
+    this.magnetStateResolver,
+    this.pan115VipProbe,
+    this.onActress,
+    this.onTag,
+    this.onSearchCode,
+    this.raceGate = const Duration(seconds: 40),
+    this.lateLineWindow = const Duration(seconds: 35),
+  }) : localVodId = vodId,
+       onlineSource = null,
+       onlineCard = null,
+       entryCode = null,
+       entryTitle = '',
+       entryPoster = '';
+
+  const ActressWorkDetailPage.online({
+    super.key,
+    required ActressOnlineSource source,
+    required OnlineVideoCard card,
+    required this.fallback,
+    required this.repository,
+    this.onlineFetch,
+    this.javdbClient,
+    this.javdbProbeService,
+    this.stillCapturer,
+    this.stillCache,
+    this.probeFetch,
+    this.playerFactory,
+    this.playUrlPrep,
+    this.lineCache,
+    this.lineReservation,
+    this.magnetOffline,
+    this.autoOffline,
+    this.drivePlayFinder,
+    this.magnetPlay,
+    this.magnetStateResolver,
+    this.pan115VipProbe,
+    this.onActress,
+    this.onTag,
+    this.onSearchCode,
+    this.raceGate = const Duration(seconds: 40),
+    this.lateLineWindow = const Duration(seconds: 35),
+  }) : localVodId = null,
+       onlineSource = source,
+       onlineCard = card,
+       entryCode = null,
+       entryTitle = '',
+       entryPoster = '';
+
+  /// 按番号入口（只有番号与标题/封面的场合）：没有自有源
+  /// 线路，全部线路（123AV / PH / 本地库）打开后按番号
+  /// 后台搜。
+  const ActressWorkDetailPage.byCode({
+    super.key,
+    required String code,
+    String title = '',
+    String poster = '',
+    required this.fallback,
+    required this.repository,
+    this.onlineFetch,
+    this.javdbClient,
+    this.javdbProbeService,
+    this.stillCapturer,
+    this.stillCache,
+    this.probeFetch,
+    this.playerFactory,
+    this.playUrlPrep,
+    this.lineCache,
+    this.lineReservation,
+    this.magnetOffline,
+    this.autoOffline,
+    this.drivePlayFinder,
+    this.magnetPlay,
+    this.magnetStateResolver,
+    this.pan115VipProbe,
+    this.onActress,
+    this.onTag,
+    this.onSearchCode,
+    this.raceGate = const Duration(seconds: 40),
+    this.lateLineWindow = const Duration(seconds: 35),
+  }) : localVodId = null,
+       onlineSource = null,
+       onlineCard = null,
+       entryCode = code,
+       entryTitle = title,
+       entryPoster = poster;
+
+  final String? localVodId;
+  final ActressOnlineSource? onlineSource;
+  final OnlineVideoCard? onlineCard;
+  final String? entryCode;
+  final String entryTitle;
+  final String entryPoster;
+  final ActressLibraryDbFallback fallback;
+  final AppRepository repository;
+  final ActressOnlineFetch? onlineFetch;
+  final JavdbApiClient? javdbClient;
+
+  /// JavDB 三件在线播放页签的探活服务（测试/预览注入缝）；为空时组件以仓储现建。
+  final CrossSiteProbeService? javdbProbeService;
+
+  /// 剧照截帧器（JavDB 无剧照时的兜底）：测试注入假实现，
+  /// 生产缺省走 MediaKitStillCapturer。
+  final ActressStillCapturer? stillCapturer;
+
+  /// 截帧缓存：测试注入临时目录版，生产缺省走 App 缓存目录。
+  final ActressStillCache? stillCache;
+  final FeedProbeFetch? probeFetch;
+  final NativePlayer Function()? playerFactory;
+  final ActressPlayUrlPrep? playUrlPrep;
+
+  /// 搜线线路缓存（测试注入内存后端；生产缺省走
+  /// SharedPreferences 本体，见 actress_line_cache.dart）。
+  final ActressLineCache? lineCache;
+
+  /// 持久预约线路存储（测试注入；生产走缺省
+  /// SharedPreferences 本体，见 actress_line_reservation.dart）。
+  final ActressLineReservation? lineReservation;
+
+  /// 磁力点按 → 115 离线提交的判定单元（测试注入假件；生产
+  /// 缺省走引擎的登录判据 + 离线客户端，见 _prodMagnetSubmitter）。
+  final MagnetOfflineSubmitter? magnetOffline;
+
+  /// 打开详情页自动离线编排器（2026-11-27 改令：不用点，
+  /// 拿到下载链接就自动交一条最优的；测试注入假件，生产
+  /// 缺省见 _prodAutoOffline）。开关关着时不跑，点按提交
+  /// 仍是手动兜底。
+  final ActressAutoOffline? autoOffline;
+
+  /// 竞速第三池（网盘池）：按番号在他 115 里找成品文件取
+  /// 直链（测试注入假件，生产缺省见 _prodDriveFinder）。
+  final DriveCodePlayFinder? drivePlayFinder;
+
+  /// 磁力播放等待器：磁力经 115 离线落盘后页内直接播网
+  /// 盘那一份（测试注入假件，生产缺省见 _prodMagnetPlayer）。
+  final MagnetPlayWaiter? magnetPlay;
+
+  /// 库内磁力三态解析器（测试注入假件；生产缺省现建默认
+  /// 解析器，接 115 任务/已提交表/查盘，见 actress_magnet_state）。
+  final MagnetDriveStateResolver? magnetStateResolver;
+
+  /// 115 会员状态探针：回 true 才贴「会员」标；回 null/
+  /// false 不贴（读不到不臆造）。测试注入假件，生产缺省
+  /// 见 _prodVipProbe。
+  final Future<bool?> Function()? pan115VipProbe;
+  final void Function(String name)? onActress;
+  final void Function(String tag)? onTag;
+  final void Function(String code)? onSearchCode;
+
+  /// 主竞速总闸（本地 + Dart 直连 + py 同层线）：到点还没
+  /// 有验活赢家就转入后补线等待，不许无限转圈。测试可调短。
+  final Duration raceGate;
+
+  /// 后补线（MJV 现拉，整链约 45 秒）在主竞速全灭后额外
+  /// 等待的窗口：窗口内后补线验活即接上起播，窗口耗尽才
+  /// 定「暂无可播线路」。测试可调短。
+  final Duration lateLineWindow;
+
+  @override
+  State<ActressWorkDetailPage> createState() => _ActressWorkDetailPageState();
+}
+
+class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
+  late final ActressOnlineClient _onlineClient = ActressOnlineClient();
+  late final JavdbApiClient _javdb = widget.javdbClient ?? JavdbApiClient();
+
+  /// py 桥（MissAV / 潮流索引 / MJV 现拉三线共用）：经
+  /// 仓储既有 py 机件调种子蜘蛛，验活探针与竞速同源。
+  late final ActressPyBridge _pyBridge = ActressPyBridge(
+    widget.repository,
+    verifyFetch: widget.probeFetch,
+  );
+
+  /// 后补线（MJV 现拉）：不进主竞速总闸，开页即后台现拉，
+  /// 主线先播后它验活完只入换线池；主线全灭时在
+  /// [lateLineWindow] 窗口内等它接上（见 _playBest）。
+  final _lateLines = <_Line>[];
+
+  ActressOnlineFetch get _fetch => widget.onlineFetch ?? _onlineClient.get;
+
+  var _loading = true;
+  String? _loadError;
+
+  /// 补全链是否全部落定（成败都算）：详情页底线说明的显
+  /// 示判定用——全链跑完仍没补到任何资料才出中文说明，
+  /// 补全途中不闪。
+  var _fillSettled = false;
+
+  var _code = '';
+  var _title = '';
+
+  /// 译名/原名（JavDB origin_title 或 JavDB 标题，与当前标
+  /// 题不同才有）：大标题旁出「翻译」切换，没数据不显示。
+  var _altTitle = '';
+  var _showAltTitle = false;
+
+  /// 下载链接（JavDB 磁力真数据）：没数据整区不出、不编造。
+  var _magnets = <JavdbMagnet>[];
+
+  /// 库内磁力线路（本地库 video_play_urls 里 play_from 为
+  /// magnet 或地址本身是 magnet: 的行）：只有本地入口、库里
+  /// 真有才出「磁力（库内）」区，与 JavDB 下载链接区分开。
+  var _dbMagnets = <String>[];
+
+  /// 库内磁力的网盘三态（整部作品一份，解析器带查盘确认
+  /// 后合成，见 _resolveDbMagnetState）。
+  MagnetDriveState? _dbMagnetState;
+
+  var _poster = '';
+  var _date = '';
+  var _duration = '';
+  var _maker = '';
+  var _series = '';
+  var _director = '';
+  var _score = '';
+  var _scoreCount = 0;
+  var _synopsis = '';
+  var _typeName = '';
+  var _tags = <String>[];
+  var _cast = <({String name, String avatar})>[];
+
+  /// 同番号互补头像表（归一化名 → 地址）：开页后从本地库其
+  /// 他同番号行查回，演员区 ActressAvatar 第三级用；只存显
+  /// 示层状态，不回写库。
+  final _sameCodeAvatars = <String, String>{};
+  final _stills = <String>[];
+  final _lines = <_Line>[];
+  var _alsoStarred = <Map<String, dynamic>>[];
+  var _mayLike = <Map<String, dynamic>>[];
+
+  /// 追剧（写本机书架）在飞的防重入位。
+  var _shelfBusy = false;
+
+  String? _playingLineId;
+  String? _playingUrl;
+
+  /// 当前起播线路的原始目标（代理加工前的 url + 请求头）：
+  /// 线路缓存落存时按它记账，见 _handlePlaybackStarted。
+  ActressPlayTarget? _playingTarget;
+
+  /// 本页真出画过的线路 id 集：缓存线播死删缓存的判定用
+  /// ——真播成功过的来源中途报错不误删（与火蚁同口径）。
+  final _startedLineIds = <String>{};
+
+  /// 系统自动预约的线路 id（2026-11-30 预搜＋预约切线）：
+  /// 预搜/搜线结果落定后由 [_refreshAutoReservation] 按
+  /// 「已探明（ready）＞已验活＞地址已备＞分层＞池序」挑
+  /// 最优候选记下，播中判死时先切它、再回落既有池序扫描。
+  /// 只活在本页会话内，退出即清，不落盘、不上屏（线路隐
+  /// 藏令不动，预约无任何界面行）。
+  String? _autoReservedLineId;
+
+  /// 生产线路缓存本体（widget 未注入时用；独立小存储，
+  /// 不写合并库本体）。
+  late final ActressLineCache _defaultLineCache = ActressLineCache();
+
+  ActressLineCache get _lineCache => widget.lineCache ?? _defaultLineCache;
+
+  /// 生产持久预约存储本体（widget 未注入时用）。判死切线序
+  /// 的第二顺位（裁决 #6）：预搜会话自动预约 → 持久预约 →
+  /// 池序，见 [_onInlinePlaybackError]。
+  late final ActressLineReservation _defaultLineReservation =
+      ActressLineReservation();
+
+  ActressLineReservation get _lineReservation =>
+      widget.lineReservation ?? _defaultLineReservation;
+
+  /// 持久预约读取（备忘：进页后第一次被问起时起跑，之后同
+  /// 一页内复用同一 Future；读不到/没预约回 null，不挡页）。
+  Future<ReservedActressLine?>? _persistentReservationFuture;
+
+  Future<ReservedActressLine?> _persistentReservation() {
+    final existing = _persistentReservationFuture;
+    if (existing != null) return existing;
+    if (_code.isEmpty) return Future.value(null);
+    return _persistentReservationFuture = _lineReservation.reservationFor(
+      _code,
+    );
+  }
+
+  /// 持久预约的 sourceId → 本页线路：预约的来源命名空间是
+  /// 站点/蜘蛛源 id（drama.source 口径），本页线路 id 带家
+  /// 别前缀（dart-/py-/xsite-…）与缓存前缀（cache:），逐层
+  /// 剥开比对；对不上回 null（落回池序，行为不变）。
+  _Line? _lineForReservedSource(String sourceId) {
+    final want = sourceId.trim();
+    if (want.isEmpty) return null;
+    for (final line in _lines) {
+      var id = line.id;
+      if (id.startsWith(_cacheLinePrefix)) {
+        id = id.substring(_cacheLinePrefix.length);
+      }
+      if (id == want) return line;
+      if (id.startsWith('dart-') && id.substring(5) == want) return line;
+      if (id.startsWith('py-') && id.substring(3) == want) return line;
+      if (id.startsWith('xsite-')) {
+        final rest = id.substring(6);
+        final bar = rest.indexOf('|');
+        final source = bar >= 0 ? rest.substring(0, bar) : rest;
+        if (source == want) return line;
+      }
+    }
+    return null;
+  }
+
+  /// 线路池里缓存线的 id 前缀：缓存线以「cache:」+ 原搜线
+  /// 线路 id 入池，与原线并存（原线照常后台搜、播成后覆
+  /// 盖缓存），优先级由 _playBest 的分层裁决。
+  static const _cacheLinePrefix = 'cache:';
+
+  /// 可入缓存的线路 id（搜线三摊：Dart 直连源 / py 桥 /
+  /// JavDB 跨站页签线）。数据库线路（local-*）、网盘池与
+  /// 磁力网盘线（115 直链是会话链）不入缓存。
+  static bool _isSearchLineId(String id) =>
+      id.startsWith('dart-') || id.startsWith('py-') || id.startsWith('xsite-');
+
+  /// 记忆播放的历史键：与全屏 PlayerPage 打开本作品时用的
+  /// bookId 逐字一致（全屏那边就是这个式子），内嵌与全屏共用
+  /// 同一条目、互相续得上。
+  String get _historyBookId => 'actress:work:${widget.localVodId ?? _code}';
+
+  /// 从整页播放器退回详情页时的续播位置：全屏往返的恢复起播
+  /// 与新线路起播都从历史条目按统一判定算（见 _startPlayback /
+  /// _openFullscreenPlayer），不再一律清零——清零就是此前内嵌
+  /// 面没有记忆播放的原因。
+  Duration? _resumePosition;
+  var _playBusy = false;
+  String? _playError;
+  final _autoTried = <String>{};
+  var _generation = 0;
+
+  bool get _isOnlineEntry => widget.onlineCard != null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_isOnlineEntry) {
+      final card = widget.onlineCard!;
+      final source = widget.onlineSource!;
+      // 番号全源统一提取（2026-11-27）：此前只有 123AV 提，
+      // 其余源番号为空、补全链与竞速线全部早退、详情页全
+      // 空白（用户实报 UMSO-659）。
+      _code = actressOnlineCardCode(source, card);
+      _title = card.title;
+      _poster = card.cover;
+      _loading = false;
+      _setupLinesForOnlineEntry();
+      _startSupplements();
+      _kickAutoPlay();
+    } else if (widget.entryCode != null) {
+      // 番号入口先归一（2026-11-30 自查 #2）：JavDB 等在线
+      // 段给的番号带渠道序号前缀（003T28-276），原串直搜
+      // 各站必然搜不到——进页先剥成规范形 T28-276 再装配
+      // 线路，与键集口径一致（火蚁 003T28-276 实报同款）。
+      _code = actressCanonicalCode(widget.entryCode!);
+      _title = widget.entryTitle;
+      _poster = widget.entryPoster;
+      _loading = false;
+      _appendOnlineLines();
+      _startSupplements();
+      _kickAutoPlay();
+    } else {
+      unawaited(_loadLocalDetail());
+    }
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    // 离页即停磁力播放轮询，别在后台空转。
+    _magnetPlayGen++;
+    (widget.magnetPlay ?? _prodMagnetPlayer).cancel();
+    super.dispose();
+  }
+
+  // ================= 数据装配 =================
+
+  Future<void> _loadLocalDetail() async {
+    final generation = ++_generation;
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
+    try {
+      final result = await widget.fallback
+          .handle({'op': 'detail', 'vodId': widget.localVodId!})
+          .timeout(const Duration(seconds: 20));
+      if (!mounted || generation != _generation) return;
+      if (result['ok'] != true || result['item'] is! Map) {
+        setState(() {
+          _loading = false;
+          _loadError = actressDbErrorText(
+            result['error'],
+            fallback: '详情没拉到，点按重试',
+          );
+        });
+        return;
+      }
+      final item = Map<String, dynamic>.from(result['item'] as Map);
+      setState(() {
+        _loading = false;
+        _code = (item['vodId'] ?? widget.localVodId!).toString();
+        _title = (item['title'] ?? '').toString();
+        _poster = (item['pic'] ?? '').toString();
+        _date = (item['date'] ?? '').toString();
+        _typeName = (item['typeName'] ?? '').toString();
+        _synopsis = (item['content'] ?? '').toString().trim();
+        // 剧照播种（2026-11-29 瘦身批）：桥 detail 回的库内
+        // stills 先落位（瘦身库存 videos.stills，现网数据为
+        // 空、字段先通；完整库不回此键时行为不变），在线/
+        // JavDB/截帧补全随后照旧往 _stills 里加。
+        final localStills = [
+          for (final row in (item['stills'] as List? ?? const []))
+            if (row.toString().isNotEmpty) row.toString(),
+        ];
+        if (localStills.isNotEmpty) {
+          _stills
+            ..clear()
+            ..addAll(localStills);
+        }
+        _tags = [
+          for (final row in (item['tags'] as List? ?? const [])) row.toString(),
+        ];
+        _cast = [
+          for (final row in (item['actressInfo'] as List? ?? const []))
+            if (row is Map)
+              (
+                name: (row['name'] ?? '').toString(),
+                avatar: (row['avatar'] ?? '').toString(),
+              ),
+        ];
+        if (_cast.isEmpty) {
+          _cast = [
+            for (final row in (item['actresses'] as List? ?? const []))
+              (name: row.toString(), avatar: ''),
+          ];
+        }
+        _dbMagnets = [
+          for (final row in (item['magnetUrls'] as List? ?? const []))
+            if (row.toString().isNotEmpty) row.toString(),
+        ];
+        _dbMagnetState = null;
+        final playUrls = [
+          for (final row in (item['playUrls'] as List? ?? const []))
+            row.toString(),
+        ];
+        _lines
+          ..clear()
+          ..addAll([
+            for (var i = 0; i < playUrls.length; i++)
+              _Line(
+                id: 'local-$i',
+                label: playUrls.length > 1 ? '女优库 · 线路${i + 1}' : '女优库',
+                target: ActressPlayTarget(playUrls[i]),
+              ),
+          ]);
+        _mayLike = [
+          for (final row in (item['related'] as List? ?? const []))
+            if (row is Map) Map<String, dynamic>.from(row),
+        ];
+      });
+      if (_dbMagnets.isNotEmpty) {
+        unawaited(_resolveDbMagnetState());
+      }
+      _appendOnlineLines();
+      _startSupplements();
+      _kickAutoPlay();
+    } catch (error) {
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _loading = false;
+        _loadError = actressErrorText(error, fallback: '详情没拉到，点按重试');
+      });
+    }
+  }
+
+  void _setupLinesForOnlineEntry() {
+    final source = widget.onlineSource!;
+    final card = widget.onlineCard!;
+    _lines.add(
+      _Line(
+        id: 'dart-${source.id}',
+        label: source.label,
+        resolver: () async {
+          final play = await source
+              .resolvePlay(card, fetch: _fetch)
+              .timeout(const Duration(seconds: 35));
+          _fillFromOnlineInfo(play.detail);
+          return ActressPlayTarget(play.streamUrl, play.headers);
+        },
+      ),
+    );
+    _appendOnlineLines(includeSelf: false);
+  }
+
+  /// 在线线追加（本地作品与在线作品共用）：网盘池（115 按
+  /// 番号找成品）一条、123AV/PH/18AV 走 Dart 直连、MissAV
+  /// 与潮流索引走 py 桥（同层竞速）、（在线作品时）本地库
+  /// 按番号反查一条；MJV 现拉整链约 45 秒、超过主竞速总
+  /// 闸，单独作后补线（_lateLines），不进主竞速。竞速参与
+  /// 者：本地女优库（开页即在的本地线路 / 按番号反查）＋
+  /// 网盘池＋123AV → PH → 18AV → MissAV → 潮流索引。
+  /// 2026-11-27 用户令：演员库删除 who's 在线
+  /// 线路（片库 who's py 站本体不动）。加完即启动后台
+  /// 搜索，互不阻塞。
+  void _appendOnlineLines({bool includeSelf = true}) {
+    if (_code.isEmpty) return;
+    // 竞速第三池（网盘池，2026-11-27 令）：115 里按番号找
+    // 得到的成品文件。与其余线路同口径：开页即后台开搜、
+    // 边搜边验，找片器自带 12 秒超时、超时/未登入自动弃
+    // 池，不拖慢其余两池。
+    if (!_lines.any((line) => line.id == 'cloud-pan115')) {
+      _lines.add(
+        _Line(id: 'cloud-pan115', label: '115网盘', resolver: _resolveDriveLine),
+      );
+    }
+    for (final source in kActressLineSources) {
+      if (!includeSelf && source.id == widget.onlineSource?.id) continue;
+      if (_lines.any((line) => line.id == 'dart-${source.id}')) continue;
+      _lines.add(
+        _Line(
+          id: 'dart-${source.id}',
+          label: source.label,
+          resolver: () => _resolveDartLine(source),
+        ),
+      );
+    }
+    if (widget.onlineSource?.id != 'missav') {
+      _lines.add(
+        _Line(
+          id: 'py-missav',
+          label: 'MissAV',
+          resolver: () => _pyBridge
+              .playMissavByCode(_code)
+              .timeout(const Duration(seconds: 35)),
+        ),
+      );
+    }
+    if (widget.onlineSource?.id != 'chaoliu') {
+      _lines.add(
+        _Line(
+          id: 'py-chaoliu-index',
+          label: '潮流',
+          resolver: () => _pyBridge
+              .playChaoliuIndex(_code)
+              .timeout(const Duration(seconds: 35)),
+        ),
+      );
+    }
+    _lateLines.add(
+      _Line(
+        id: 'py-mjv-live',
+        label: 'MJV',
+        resolver: () => _pyBridge
+            .playChaoliuLive(_code)
+            .timeout(const Duration(seconds: 90)),
+      ),
+    );
+    if (_isOnlineEntry || widget.entryCode != null) {
+      _lines.add(
+        _Line(id: 'local-by-code', label: '女优库', resolver: _resolveLocalByCode),
+      );
+    }
+    for (final line in _lines) {
+      if (line.resolver != null && line.status == _LineStatus.searching) {
+        unawaited(_runLineSearch(line));
+      }
+    }
+    // 后补线开页即后台现拉（resolve 期约已缓存，_playBest
+    // 等它时不重复取）。
+    for (final line in _lateLines) {
+      if (line.resolver != null && line.status == _LineStatus.searching) {
+        unawaited(_runLineSearch(line));
+      }
+    }
+    // 线路缓存入池（2026-11-29 对齐火蚁）：上次搜线真播成
+    // 功过的线路开页即备好地址进池，点播放时不必再等搜线
+    // ——缓存只在播放键背后摆线，线路行照旧不上屏（隐藏
+    // 令不动）。优先级数据库线路＞缓存＞搜线由 _playBest
+    // 分层裁决，不靠入池顺序。
+    unawaited(_loadCachedLines());
+  }
+
+  /// 读本作品的缓存线路并入池：插在数据库线路之后、搜线
+  /// 之前（池内顺序同时是播中自动换线的尝试顺序）。缓存
+  /// 读不到/为空静默跳过，绝不挡开页与竞速。
+  Future<void> _loadCachedLines() async {
+    if (_code.isEmpty) return;
+    final List<CachedActressLine> cached;
+    try {
+      cached = await _lineCache.linesFor(_code);
+    } catch (_) {
+      return; // 缓存本体已吞错，这里只兜注入假件的异常。
+    }
+    if (!mounted || cached.isEmpty) return;
+    setState(() {
+      var insertAt = 0;
+      for (var i = 0; i < _lines.length; i++) {
+        if (_lines[i].id.startsWith('local-')) insertAt = i + 1;
+      }
+      for (final line in cached) {
+        final id = '$_cacheLinePrefix${line.sourceId}';
+        if (_lines.any((row) => row.id == id)) continue;
+        _lines.insert(
+          insertAt++,
+          _Line(
+            id: id,
+            label: line.sourceLabel,
+            target: ActressPlayTarget(line.url, line.headers),
+          ),
+        );
+      }
+    });
+    _refreshAutoReservation();
+  }
+
+  Future<void> _runLineSearch(_Line line) async {
+    try {
+      final target = await line.resolve();
+      if (!mounted) return;
+      setState(() {
+        if (target != null) {
+          line.status = _LineStatus.ready;
+        } else {
+          line.status = _LineStatus.empty;
+          line.note = '未找到';
+        }
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        line.status = _LineStatus.failed;
+        line.note = _lineErrorText(error);
+      });
+    }
+    // 搜线落定即重挑自动预约（新候选可能更优）。
+    _refreshAutoReservation();
+  }
+
+  /// 线路分层（与 _playBest 竞速分层同口径）：数据库线路
+  /// 0、缓存线路 1、搜线 2。
+  int _tierOfLine(_Line line) => line.id.startsWith('local-')
+      ? 0
+      : line.id.startsWith(_cacheLinePrefix)
+      ? 1
+      : 2;
+
+  /// 挑自动预约线：正在播的、已试判死的、探空/探失败的都
+  /// 不够格；还在搜（没落定、地址也没备着）的同样不够格
+  /// ——预约必须是预搜「落定」的候选，判死切过去要能立刻
+  /// 解址起播，不能先卡在它自己的搜索上。够格里按（已探
+  /// 明 ready 在前、已验活在前、地址已备在前、分层、池序）
+  /// 取最优。没有够格的回 null。
+  _Line? _pickAutoReservedLine() {
+    _Line? best;
+    List<int>? bestKey;
+    for (var i = 0; i < _lines.length; i++) {
+      final line = _lines[i];
+      if (line.id == _playingLineId) continue;
+      if (_autoTried.contains(line.id)) continue;
+      if (line.status == _LineStatus.empty ||
+          line.status == _LineStatus.failed) {
+        continue;
+      }
+      if (line.target == null && line.resolver == null) continue;
+      // 未落定（还在搜）且地址没备着：不作预约，只留给
+      // 报错换线的池序回落（既有口径）。
+      if (line.status != _LineStatus.ready && line.target == null) {
+        continue;
+      }
+      final key = <int>[
+        line.status == _LineStatus.ready ? 0 : 1,
+        line.verified ? 0 : 1,
+        line.target != null ? 0 : 1,
+        _tierOfLine(line),
+        i,
+      ];
+      var better = bestKey == null;
+      if (bestKey != null) {
+        for (var k = 0; k < key.length; k++) {
+          if (key[k] != bestKey[k]) {
+            better = key[k] < bestKey[k];
+            break;
+          }
+        }
+      }
+      if (better) {
+        best = line;
+        bestKey = key;
+      }
+    }
+    return best;
+  }
+
+  /// 重挑自动预约并记下（内部状态，不上屏、不触发重建）。
+  void _refreshAutoReservation() {
+    if (!mounted) return;
+    _autoReservedLineId = _pickAutoReservedLine()?.id;
+    // 持久预约读取顺手起跑（备忘去重，不挡任何事）：判死
+    // 当口只等落定，不现读现等。
+    unawaited(_persistentReservation());
+  }
+
+  Future<ActressPlayTarget?> _resolveDartLine(
+    ActressOnlineSource source,
+  ) async {
+    final cards = await source
+        .fetchCards(
+          primaryId: source.defaultPrimaryId,
+          secondaryId: source.defaultSecondaryId,
+          // 种子用规范形（渠道前缀已剥）：带前缀原样搜站方
+          // 只会查无此物；命中判定仍用原始 _code（判定侧全
+          // 归一，两种写法同结果）。
+          query: actressCanonicalCode(_code),
+          page: 1,
+          fetch: _fetch,
+        )
+        .timeout(const Duration(seconds: 30));
+    OnlineVideoCard? hit;
+    for (final card in cards) {
+      if (actressOnlineCardMatches(source: source, card: card, code: _code)) {
+        hit = card;
+        break;
+      }
+    }
+    if (hit == null) return null;
+    final play = await source
+        .resolvePlay(hit, fetch: _fetch)
+        .timeout(const Duration(seconds: 35));
+    _fillFromOnlineInfo(play.detail);
+    return ActressPlayTarget(play.streamUrl, play.headers);
+  }
+
+  Future<ActressPlayTarget?> _resolveLocalByCode() async {
+    final search = await widget.fallback
+        .handle({'op': 'search', 'q': _code, 'page': 1})
+        .timeout(const Duration(seconds: 20));
+    if (search['ok'] != true) return null;
+    String? vodId;
+    for (final row in (search['items'] as List? ?? const [])) {
+      if (row is Map &&
+          (row['vodId'] ?? '').toString().toLowerCase() ==
+              _code.toLowerCase()) {
+        vodId = (row['vodId'] ?? '').toString();
+        break;
+      }
+    }
+    if (vodId == null) return null;
+    final detail = await widget.fallback
+        .handle({'op': 'detail', 'vodId': vodId})
+        .timeout(const Duration(seconds: 20));
+    if (detail['ok'] != true || detail['item'] is! Map) return null;
+    final item = Map<String, dynamic>.from(detail['item'] as Map);
+    // 库内磁力一并收割（2026-11-28 验收线：哪个入口进来、只
+    // 要番号在库里挂有磁力，详情页就必须显示磁力区）：在线/
+    // 按番号入口原本只取播放线路，磁力区永远是空的，这里补
+    // 上——与本地入口同一份 detail 数据、同一判定，不另查。
+    // 作品可能只有磁力没有播放线路，所以收割放在线路判空
+    // 之前。
+    final magnets = [
+      for (final row in (item['magnetUrls'] as List? ?? const []))
+        if (row.toString().isNotEmpty) row.toString(),
+    ];
+    if (magnets.isNotEmpty && _dbMagnets.isEmpty && mounted) {
+      setState(() => _dbMagnets = magnets);
+      unawaited(_resolveDbMagnetState());
+    }
+    if (_mayLike.isEmpty) {
+      setState(() {
+        _mayLike = [
+          for (final row in (item['related'] as List? ?? const []))
+            if (row is Map) Map<String, dynamic>.from(row),
+        ];
+      });
+    }
+    final urls = [
+      for (final row in (item['playUrls'] as List? ?? const [])) row.toString(),
+    ];
+    if (urls.isEmpty) return null;
+    return ActressPlayTarget(urls.first);
+  }
+
+  /// 在线详情信息回填：只补空位，不覆盖已有（本地库优先）。
+  void _fillFromOnlineInfo(OnlineDetailInfo info) {
+    if (!mounted) return;
+    setState(() {
+      if (_title.isEmpty || _title == _code) {
+        if (info.title.isNotEmpty) _title = info.title;
+      }
+      if (_poster.isEmpty && info.poster.isNotEmpty) _poster = info.poster;
+      if (_date.isEmpty) _date = info.date;
+      if (_duration.isEmpty) _duration = info.duration;
+      if (_maker.isEmpty) _maker = info.maker;
+      for (final tag in info.tags) {
+        if (!_tags.contains(tag) && _tags.length < 20) _tags.add(tag);
+      }
+      for (final still in info.stills) {
+        if (!_stills.contains(still) && _stills.length < 24) {
+          _stills.add(still);
+        }
+      }
+      if (_cast.isEmpty && info.actresses.isNotEmpty) {
+        _cast = [for (final name in info.actresses) (name: name, avatar: '')];
+      }
+    });
+  }
+
+  // ================= 后台补充（不挡开页） =================
+
+  void _startSupplements() {
+    _fillSettled = false;
+    final fills = <Future<void>>[
+      _loadCodeMeta(),
+      _loadSameCodeFill(),
+      // JavDB 补充跑完（成败都算）再看剧照：仍为空才走截帧兜底；
+      // 磁力网页补位同理挂在 JavDB 之后（本地/JavDB 磁力都空
+      // 才查，见 _loadWebMagnetSupplement）。
+      _loadJavdbSupplement().then((_) async {
+        await _captureStillsFallback();
+        await _loadWebMagnetSupplement();
+      }),
+      _loadAlsoStarred(),
+    ];
+    // 在线入口：开页就后台拉本源详情（剧照/演员/信息回填），
+    // 不等点播才在线路解析里顺带回填——剧照区要开页就有。
+    final source = widget.onlineSource;
+    final card = widget.onlineCard;
+    if (source != null && card != null) {
+      fills.add(() async {
+        try {
+          final info = await source
+              .fetchInfo(card, fetch: _fetch)
+              .timeout(const Duration(seconds: 30));
+          if (info != null) _fillFromOnlineInfo(info);
+        } catch (_) {
+          // 本源详情拉不到不挡页：其余补充链照常。
+        }
+      }());
+    }
+    // 全部补全路都落定后记一笔：详情页底线说明（全链补不
+    // 到时给中文说明、不留空白）靠它判定，见 _scrollBody。
+    unawaited(
+      Future.wait(fills).whenComplete(() {
+        if (mounted) setState(() => _fillSettled = true);
+      }),
+    );
+  }
+
+  /// 同番号互补（2026-11-27 用户令）：本行简介为空、同行演
+  /// 员没头像时，从本地库**其他同番号行**借——简介取最长的
+  /// 一份（兜底层已选好），头像按归一化名对到本页演员（异
+  /// 名不串）。只填空位：本行简介已有绝不覆盖；头像只作
+  /// ActressAvatar 的第三级外源，本行地址优先。来源只限库
+  /// 内同番号行，不外呼、不编造、不回写库。
+  Future<void> _loadSameCodeFill() async {
+    final vodId = widget.localVodId ?? '';
+    if (vodId.isEmpty && _code.isEmpty) return;
+    final generation = _generation;
+    try {
+      final result = await widget.fallback
+          .handle({'op': 'sameCode', 'vodId': vodId, 'code': _code})
+          .timeout(const Duration(seconds: 20));
+      if (!mounted || generation != _generation) return;
+      if (result['ok'] != true) return;
+      final content = (result['content'] ?? '').toString().trim();
+      final avatars = <String, String>{};
+      for (final row in (result['avatars'] as List? ?? const [])) {
+        if (row is! Map) continue;
+        final name = (row['name'] ?? '').toString();
+        final url = (row['avatar'] ?? '').toString().trim();
+        if (name.isEmpty || url.isEmpty) continue;
+        final key = actressNameKey(name);
+        final existing = avatars[key];
+        // 同名多份时优先地址可用的那份（占位形态不占坑）。
+        if (existing == null ||
+            (!actressAvatarUrlUsable(existing) &&
+                actressAvatarUrlUsable(url))) {
+          avatars[key] = url;
+        }
+      }
+      if (content.isEmpty && avatars.isEmpty) return;
+      setState(() {
+        if (_synopsis.isEmpty && content.isNotEmpty) _synopsis = content;
+        _sameCodeAvatars.addAll(avatars);
+      });
+    } catch (_) {
+      // 同番号互补拉不到不挡页：其余补充链照常。
+    }
+  }
+
+  Future<void> _loadCodeMeta() async {
+    if (_code.isEmpty) return;
+    try {
+      final meta = await loadCodeMetaForDrama(
+        dramaId: _code,
+        title: _title,
+        sourceId: whosSourceId,
+      );
+      if (!mounted || meta == null) return;
+      setState(() {
+        if (_director.isEmpty) _director = meta.director;
+        if (_maker.isEmpty) _maker = meta.maker;
+        if (_date.isEmpty && meta.year != null) _date = '${meta.year}';
+        if (_cast.isEmpty) {
+          _cast = [
+            for (final row in meta.castWithAvatars)
+              (name: row.name, avatar: row.avatarUrl),
+          ];
+        } else {
+          final avatars = {
+            for (final row in meta.castWithAvatars) row.name: row.avatarUrl,
+          };
+          _cast = [
+            for (final person in _cast)
+              (
+                name: person.name,
+                avatar: person.avatar.isNotEmpty
+                    ? person.avatar
+                    : (avatars[person.name] ?? ''),
+              ),
+          ];
+        }
+      });
+      unawaited(_loadAlsoStarred());
+    } catch (_) {
+      // 元数据资源缺失/损坏不挡详情页。
+    }
+  }
+
+  Future<void> _loadJavdbSupplement() async {
+    if (_code.isEmpty) return;
+    final result = await actressJavdbSupplement(code: _code, client: _javdb);
+    if (!mounted || result == null) return;
+    final movie = result.movie;
+    final extra = result.extra;
+    setState(() {
+      // 评分只认接口真数据：有才显示（含缎带），没给保持空。
+      if (_score.isEmpty) {
+        _score = extra.score.isNotEmpty ? extra.score : movie.score;
+        _scoreCount = extra.scoreCount;
+      }
+      if (_poster.isEmpty) {
+        if (extra.poster.isNotEmpty) {
+          _poster = extra.poster;
+        } else if (movie.poster.isNotEmpty) {
+          _poster = movie.poster;
+        }
+      }
+      if (_date.isEmpty && movie.releaseDate.isNotEmpty) {
+        _date = movie.releaseDate;
+      }
+      // 简介联网补全（2026-11-29 瘦身批）：本地库没简介
+      //（瘦身库根本不存简介）时用 JavDB 详情补全的简介填
+      // 空位——这正是瘦身定版「详情数据不落库、联网现取」
+      // 的落点；本地已有的不覆盖，取不到保持空、页面按既
+      // 有口径不显示简介区。
+      if (_synopsis.isEmpty && extra.synopsis.isNotEmpty) {
+        _synopsis = extra.synopsis;
+      }
+      // duration 字段单位是分钟（jar 路线实证），照原值显示。
+      if (_duration.isEmpty && movie.durationMinutes > 0) {
+        _duration = '${movie.durationMinutes} 分钟';
+      }
+      // 译名/原名：与当前标题不同才留，标题旁出「翻译」切换。
+      if (_altTitle.isEmpty) {
+        for (final candidate in [extra.originTitle, movie.title]) {
+          if (candidate.isNotEmpty && candidate != _title) {
+            _altTitle = candidate;
+            break;
+          }
+        }
+      }
+      for (final (label, value) in extra.extraInfo) {
+        if (label == '系列' && _series.isEmpty) _series = value;
+        if (label == '制作商' && _maker.isEmpty) _maker = value;
+        if (label == '导演' && _director.isEmpty) _director = value;
+      }
+      for (final tag in extra.tags) {
+        if (!_tags.contains(tag) && _tags.length < 20) _tags.add(tag);
+      }
+      // 搜索信封自带的预览图也是剧照真数据（详情没给时兜底）。
+      for (final still in [...extra.stills, ...movie.previewImages]) {
+        if (!_stills.contains(still) && _stills.length < 24) {
+          _stills.add(still);
+        }
+      }
+      if (_magnets.isEmpty && result.magnets.isNotEmpty) {
+        _magnets = result.magnets;
+      }
+      // JavDB 的相关推荐 / 演员其他作品只填空位：本地库已给
+      // 的两排横卡优先，不覆盖。
+      if (_mayLike.isEmpty && extra.relativeMovies.isNotEmpty) {
+        _mayLike = [for (final row in extra.relativeMovies) _javdbRow(row)];
+      }
+      if (_alsoStarred.isEmpty && extra.actorMovies.isNotEmpty) {
+        _alsoStarred = [for (final row in extra.actorMovies) _javdbRow(row)];
+      }
+      if (extra.actors.isNotEmpty) {
+        final byName = {for (final actor in extra.actors) actor.name: actor};
+        final known = {for (final person in _cast) person.name};
+        _cast = [
+          for (final person in _cast)
+            (
+              name: person.name,
+              avatar: person.avatar.isNotEmpty
+                  ? person.avatar
+                  : (byName[person.name]?.avatarUrl ?? ''),
+            ),
+          for (final actor in extra.actors)
+            if (!known.contains(actor.name))
+              (name: actor.name, avatar: actor.avatarUrl),
+        ];
+      }
+    });
+    // 下载链接刚落地：自动离线一轮（内部有守卫，重复回调
+    // 不重跑；失败不重试、不弹窗）。
+    unawaited(_runAutoOffline());
+    // 会员探针只跑一次：是 115 会员才在下载区贴「会员」标。
+    _probeVipOnce();
+  }
+
+  /// 磁力网页补位（2026-11-30 演员库站点更新批，照火蚁
+  /// 现行换法接在补位链尾）：本地库磁力（_dbMagnets）与
+  /// JavDB 磁力（_magnets）都空时才按番号去 javpk → 1wk
+  /// 现查（[WebMagnetSupplement]，名单/合并口径见
+  /// actress_magnet_web_sources.dart），查到转成与 JavDB
+  /// 磁力同形的条目填进 _magnets 走既有磁力区（点按复制/
+  /// 点播/自动离线同一套）。只补空缺：任一已有磁力在场
+  /// 就不查、不覆盖。来源标注（JavPK/1wk）随补位缓存留
+  /// 痕（MagnetWebHit），本页磁力区没有来源标注位（JavDB
+  /// 磁力同样不标来源），转换时不另拼进标题。
+  Future<void> _loadWebMagnetSupplement() async {
+    if (_code.isEmpty) return;
+    if (_magnets.isNotEmpty || _dbMagnets.isNotEmpty) return;
+    try {
+      final hits = await WebMagnetSupplement.instance.resolveOnOpen(_code);
+      if (!mounted || hits.isEmpty) return;
+      // 等待期间本地/JavDB 磁力可能已到手：只补空缺。
+      if (_magnets.isNotEmpty || _dbMagnets.isNotEmpty) return;
+      setState(() {
+        _magnets = [
+          for (final hit in hits)
+            JavdbMagnet(
+              name: hit.link.name.isNotEmpty ? hit.link.name : _code,
+              url: hit.link.url,
+              sizeLabel: hit.link.sizeLabel,
+              dateLabel: hit.link.date.length == 8
+                  ? '${hit.link.date.substring(0, 4)}-'
+                        '${hit.link.date.substring(4, 6)}-'
+                        '${hit.link.date.substring(6, 8)}'
+                  : '',
+              hd: hit.link.tags.any(
+                (tag) => tag.contains('高清') || tag.toUpperCase().contains('HD'),
+              ),
+              cnsub: hit.link.tags.any((tag) => tag.contains('字幕')),
+            ),
+        ];
+      });
+      // 与 JavDB 磁力落地同一套后续：自动离线一轮 + 会员探针。
+      unawaited(_runAutoOffline());
+      _probeVipOnce();
+    } catch (_) {
+      // 补位失败静默：磁力区保持空，不挡详情页。
+    }
+  }
+
+  /// JavdbMovie → 横卡行（与本地库行同形：vodId 用番号，点
+  /// 开走本地详情页按番号入口的既有行为）。
+  Map<String, dynamic> _javdbRow(JavdbMovie movie) => {
+    'vodId': movie.number,
+    'title': movie.title,
+    'pic': movie.poster,
+  };
+
+  /// 磁力条目长按 / 行尾复制按钮：复制磁力链接并提示。
+  Future<void> _copyMagnet(int index) async {
+    if (index < 0 || index >= _magnets.length) return;
+    await Clipboard.setData(ClipboardData(text: _magnets[index].url));
+    if (!mounted) return;
+    _snack('已复制');
+  }
+
+  /// 正在提交离线的磁力条目下标（提交期间该条目转圈且点按
+  /// 无效，其余条目点按也被 [_onMagnetTap] 的在飞守卫拦下，
+  /// 防重复提交）。
+  int? _magnetBusyIndex;
+
+  /// 自动离线只在本次打开跑一轮的守卫（失败也不连环重试）。
+  var _autoOfflineTried = false;
+
+  /// 自动离线状态小字（下载区里一行，空 = 不显示）：已自
+  /// 动离线/盘里已有/未登入跳过/失败原因。[_autoOfflineNoteGood]
+  /// 区分成功类（绿字）与提示类（暗字）。
+  var _autoOfflineNote = '';
+  var _autoOfflineNoteGood = false;
+
+  /// 已提交过离线的下载行下标（自动交的那条 + 手动点按成
+  /// 功的行），行上打「已提交」标。
+  final _submittedMagnetRows = <int>{};
+
+  /// 生产磁力提交器：登录判据与引擎 pan115LoggedIn 同口径
+  /// （凭证存储里 pan115 的 cookie 非空），提交走引擎的
+  /// 115 离线客户端。测试经 widget.magnetOffline 注入假件。
+  late final MagnetOfflineSubmitter _prodMagnetSubmitter =
+      MagnetOfflineSubmitter(
+        isLoggedIn: () async {
+          final engine = await CloudDriveFactory.engine();
+          return engine.pan115LoggedIn;
+        },
+        submit: (url) async {
+          final engine = await CloudDriveFactory.engine();
+          final client = engine.pan115OfflineClient();
+          if (client == null) {
+            throw CloudDriveException('未登录 115 网盘');
+          }
+          return client.submitOffline(url);
+        },
+      );
+
+  /// 生产自动离线编排器：开关读 CloudDriveSettings（网盘
+  /// 页 115 区的「详情页自动离线」，默认开）；登录判据与提
+  /// 交走引擎；查重走离线任务列表（infohash/任务名番号）与
+  /// 网盘按番号搜；指纹落 SharedPreferences。测试经
+  /// widget.autoOffline 注入假件。
+  late final ActressAutoOffline _prodAutoOffline = ActressAutoOffline(
+    isEnabled: () async => (await CloudDriveSettings.load()).actressAutoOffline,
+    isLoggedIn: () async {
+      final engine = await CloudDriveFactory.engine();
+      return engine.pan115LoggedIn;
+    },
+    wasSubmitted: SubmittedOfflineLinks.contains,
+    markSubmitted: SubmittedOfflineLinks.add,
+    taskExists: (code, infoHash) async {
+      final engine = await CloudDriveFactory.engine();
+      final client = engine.pan115OfflineClient();
+      if (client == null) return false;
+      final tasks = await client.listTasks();
+      final key = pan115CodeKeyOf(code);
+      for (final task in tasks) {
+        if (infoHash.isNotEmpty && task.infoHash == infoHash) return true;
+        if (key.isEmpty) continue;
+        final extracted = pan115ExtractCode(task.name);
+        if (extracted != null && pan115CodeKeyOf(extracted) == key) {
+          return true;
+        }
+      }
+      return false;
+    },
+    driveHasFile: (code) async {
+      final engine = await CloudDriveFactory.engine();
+      final files = await engine.searchPan115Files(code);
+      return pan115FileForCode(files, code) != null;
+    },
+    submit: (url) async {
+      final engine = await CloudDriveFactory.engine();
+      final client = engine.pan115OfflineClient();
+      if (client == null) {
+        throw CloudDriveException('未登录 115 网盘');
+      }
+      return client.submitOffline(url);
+    },
+  );
+
+  /// 下载链接落地后自动离线一轮（2026-11-27 改令）：守卫
+  /// 保证一次打开最多跑一轮；结果只落下载区一行状态小字，
+  /// 不弹窗、不挡播放。未登入也只是小字提示，不弹引导窗
+  /// （引导窗只留给手动点按）。
+  Future<void> _runAutoOffline() async {
+    if (_autoOfflineTried || _magnets.isEmpty) return;
+    _autoOfflineTried = true;
+    final runner = widget.autoOffline ?? _prodAutoOffline;
+    final result = await runner.run(
+      code: _code,
+      links: [for (final m in _magnets) (name: m.name, url: m.url)],
+    );
+    if (!mounted || result.message.isEmpty) return;
+    setState(() {
+      _autoOfflineNote = result.message;
+      _autoOfflineNoteGood =
+          result.outcome == AutoOfflineOutcome.submitted ||
+          result.outcome == AutoOfflineOutcome.alreadySubmitted ||
+          result.outcome == AutoOfflineOutcome.alreadyInTasks ||
+          result.outcome == AutoOfflineOutcome.alreadyInDrive;
+      if (result.outcome == AutoOfflineOutcome.submitted ||
+          result.outcome == AutoOfflineOutcome.alreadySubmitted) {
+        final index = _magnets.indexWhere((m) => m.url == result.chosenUrl);
+        if (index >= 0) _submittedMagnetRows.add(index);
+      }
+    });
+  }
+
+  /// 生产网盘池找片器：登录判据/搜索/取链全走引擎既有链。
+  /// 测试经 widget.drivePlayFinder 注入假件。
+  late final DriveCodePlayFinder _prodDriveFinder = DriveCodePlayFinder(
+    isLoggedIn: () async {
+      final engine = await CloudDriveFactory.engine();
+      return engine.pan115LoggedIn;
+    },
+    search: (keyword) async {
+      final engine = await CloudDriveFactory.engine();
+      return engine.searchPan115Files(keyword);
+    },
+    directLink: (file) async {
+      final engine = await CloudDriveFactory.engine();
+      return engine.pan115DirectLink(file);
+    },
+  );
+
+  /// 网盘线解析：115 里按番号找到成品文件就取直链作候选，
+  /// 找不到/未登入/超时由找片器回 null（弃池）。
+  Future<ActressPlayTarget?> _resolveDriveLine() async {
+    final finder = widget.drivePlayFinder ?? _prodDriveFinder;
+    final hit = await finder.find(_code);
+    if (hit == null) return null;
+    return ActressPlayTarget(hit.url, hit.headers);
+  }
+
+  /// 磁力播放当前等待帧（null = 没在等）：等待态在海报区
+  /// （未起播时）与下载区状态行（已起播时）两处实显。
+  MagnetPlayProgress? _magnetPlayProgress;
+
+  /// 磁力播放代次：取消/新一轮都会推进，迟到的旧轮结果
+  /// 不许覆写新状态。
+  var _magnetPlayGen = 0;
+
+  /// 115 会员标：探针确认是在期会员才 true、才贴标；读
+  /// 不到/不是会员保持 false（不臆造）。
+  var _pan115Vip = false;
+  var _vipProbeStarted = false;
+
+  /// 生产磁力播放等待器：找片走网盘池同款找片器，查重
+  /// 闸与自动离线共用指纹表/任务查重，提交走离线客户
+  /// 端。测试经 widget.magnetPlay 注入假件。
+  late final MagnetPlayWaiter _prodMagnetPlayer = MagnetPlayWaiter(
+    isLoggedIn: () async {
+      final engine = await CloudDriveFactory.engine();
+      return engine.pan115LoggedIn;
+    },
+    findInDrive: (code) =>
+        (widget.drivePlayFinder ?? _prodDriveFinder).find(code),
+    wasSubmitted: SubmittedOfflineLinks.contains,
+    markSubmitted: SubmittedOfflineLinks.add,
+    taskExists: _prodAutoOffline.taskExists,
+    submit: (url) async {
+      final engine = await CloudDriveFactory.engine();
+      final client = engine.pan115OfflineClient();
+      if (client == null) {
+        throw CloudDriveException('未登录 115 网盘');
+      }
+      return client.submitOffline(url);
+    },
+    listTasks: () async {
+      final engine = await CloudDriveFactory.engine();
+      final client = engine.pan115OfflineClient();
+      if (client == null) return const [];
+      return client.listTasks();
+    },
+  );
+
+  /// 生产会员探针：引擎读账号信息 → pan115IsVip 判定；
+  /// 任何失败回 null（不贴标、不挡播放）。
+  Future<bool?> _prodVipProbe() async {
+    final engine = await CloudDriveFactory.engine();
+    final info = await engine.pan115AccountInfo();
+    if (info == null) return null;
+    return pan115IsVip(info);
+  }
+
+  /// 会员探针只跑一次（下载链接落地时触发）：确认会员才
+  /// 点亮网盘状态小字的「会员」字样。
+  void _probeVipOnce() {
+    if (_vipProbeStarted) return;
+    _vipProbeStarted = true;
+    unawaited(() async {
+      bool? vip;
+      try {
+        vip = await (widget.pan115VipProbe ?? _prodVipProbe)();
+      } catch (_) {
+        vip = null;
+      }
+      if (!mounted || vip != true) return;
+      setState(() => _pan115Vip = true);
+    }());
+  }
+
+  /// 磁力播放入口：[specificUrl] 给定时播那一条磁力（行
+  /// 尾播放钮）；不给走优选挑最优一条（区顶主入口）。等
+  /// 待期间状态实显、可取消；就绪后验活再页内起播网盘
+  /// 那一份（不跳页）。自动离线已交过的片，等待器先查
+  /// 盘/认查重闸，不重复提交；自动离线开关关着也不影响
+  /// 这个手动入口。
+  Future<void> _startMagnetPlay({String? specificUrl}) async {
+    if (_magnetPlayProgress != null || _magnets.isEmpty) return;
+    final url =
+        specificUrl ??
+        pickBestMagnetPlayLink([
+          for (final m in _magnets) (name: m.name, url: m.url),
+        ])?.url;
+    if (url == null) {
+      _snack('没有可用的磁力链接');
+      return;
+    }
+    await _runMagnetPlayWaiter(url);
+  }
+
+  /// 库内磁力三态合成：解析器带查盘确认（网盘里真有这部片
+  /// 才升「网盘可播」）；合成失败保持无副标，不挡详情页。
+  Future<void> _resolveDbMagnetState() async {
+    if (_dbMagnets.isEmpty || _code.isEmpty) return;
+    try {
+      final resolver = widget.magnetStateResolver ?? MagnetDriveStateResolver();
+      final state = await resolver.resolveForWork(
+        code: _code,
+        magnetUrls: _dbMagnets,
+      );
+      if (!mounted) return;
+      setState(() => _dbMagnetState = state);
+    } catch (_) {
+      // 三态读不到就不贴副标，磁力行照常能点播。
+    }
+  }
+
+  /// 复制一条磁力链接（行内复制钮与长按共用）。
+  Future<void> _copyDbMagnet(String url) async {
+    await Clipboard.setData(ClipboardData(text: url));
+    if (!mounted) return;
+    _snack('磁力链接已复制');
+  }
+
+  /// 库内磁力行点播：与 JavDB 磁力同一条 MagnetPlayWaiter
+  /// 链（查盘 → 查重闸 → 提交 → 轮询），未登入同走登录引导。
+  Future<void> _startDbMagnetPlay(String url) async {
+    if (_magnetPlayProgress != null) return;
+    await _runMagnetPlayWaiter(url);
+  }
+
+  /// 磁力播放等待器一轮：等待帧实显、就绪验活起播、未登入
+  /// 引导、失败给中文原因。JavDB 磁力与库内磁力共用。
+  Future<void> _runMagnetPlayWaiter(String url) async {
+    final waiter = widget.magnetPlay ?? _prodMagnetPlayer;
+    final gen = ++_magnetPlayGen;
+    setState(() {
+      _magnetPlayProgress = const MagnetPlayProgress(
+        MagnetPlayPhase.looking,
+        message: '正在准备磁力播放…',
+      );
+    });
+    final result = await waiter.run(
+      code: _code,
+      url: url,
+      onProgress: (progress) {
+        if (!mounted || gen != _magnetPlayGen) return;
+        if (progress.isWaiting) {
+          setState(() => _magnetPlayProgress = progress);
+        }
+      },
+    );
+    if (!mounted || gen != _magnetPlayGen) return;
+    setState(() => _magnetPlayProgress = null);
+    switch (result.phase) {
+      case MagnetPlayPhase.ready:
+        // 网盘那一份已就绪：库内磁力副标同步升「网盘可播」。
+        if (_dbMagnets.isNotEmpty) {
+          setState(() => _dbMagnetState = MagnetDriveState.drivePlayable);
+        }
+        await _playMagnetDriveHit(result);
+      case MagnetPlayPhase.notLoggedIn:
+        await _showMagnetLoginDialog();
+      case MagnetPlayPhase.failed:
+      case MagnetPlayPhase.timedOut:
+        _snack(result.message);
+      default:
+        break; // cancelled 等：静默回原样。
+    }
+  }
+
+  /// 取消磁力播放等待：等待器置标收尾，页面立刻回原样，
+  /// 播放键照常走三池竞速，不锁死。
+  void _cancelMagnetPlay() {
+    _magnetPlayGen++;
+    (widget.magnetPlay ?? _prodMagnetPlayer).cancel();
+    if (!mounted) return;
+    setState(() => _magnetPlayProgress = null);
+  }
+
+  /// 磁力播放就绪：网盘直链先同尺验活，再以「115网盘」
+  /// 线页内起播（与竞速赢家同一条 _startPlayback 路）。
+  Future<void> _playMagnetDriveHit(MagnetPlayProgress result) async {
+    final hit = result.hit;
+    if (hit == null) return;
+    final target = ActressPlayTarget(hit.url, hit.headers);
+    if (!await _verify(target)) {
+      if (!mounted) return;
+      _snack('网盘文件已就绪，但取到的链接暂时播不了，请稍后再试');
+      return;
+    }
+    if (!mounted) return;
+    var line = _lines.where((row) => row.id == 'pan115-magnet').firstOrNull;
+    if (line == null) {
+      line = _Line(id: 'pan115-magnet', label: '115网盘', target: target);
+      _lines.add(line);
+    } else {
+      line.target = target;
+    }
+    line.verified = true;
+    await _startPlayback(line, target);
+    if (!mounted) return;
+    _snack(result.message);
+  }
+
+  /// 磁力条目点按分流（2026-11-27 用户新令，取代原「点按只
+  /// 复制」）：115 已登录 → 提交离线并弹成败提示（不许静默）；
+  /// 未登录 → 弹引导去登录。判定与文案在 MagnetOfflineSubmitter
+  /// 里（可测），本方法只负责忙碌态与弹窗/提示出口。
+  /// 自动离线（打开即交）落地后，点按只作手动兜底。
+  Future<void> _onMagnetTap(int index) async {
+    if (index < 0 || index >= _magnets.length) return;
+    if (_magnetBusyIndex != null) return;
+    final submitter = widget.magnetOffline ?? _prodMagnetSubmitter;
+    setState(() => _magnetBusyIndex = index);
+    MagnetTapResult result;
+    try {
+      result = await submitter.tap(_magnets[index].url);
+    } finally {
+      if (mounted) setState(() => _magnetBusyIndex = null);
+    }
+    if (!mounted) return;
+    switch (result.outcome) {
+      case MagnetTapOutcome.submitted:
+        setState(() => _submittedMagnetRows.add(index));
+        _snack(result.message);
+      case MagnetTapOutcome.failed:
+        _snack(result.message);
+      case MagnetTapOutcome.notLoggedIn:
+        await _showMagnetLoginDialog();
+      case MagnetTapOutcome.busy:
+        break; // 已有提交在飞，本次点按忽略。
+    }
+  }
+
+  /// 未登录 115 时的磁力点按引导弹窗：「去登录」跳登入中心
+  /// （网盘区就在那页里）。
+  Future<void> _showMagnetLoginDialog() async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => XpAlertDialog(
+        title: const Text('未登录 115 网盘'),
+        content: const Text('提交离线下载需要先登录 115 网盘，登录后点按磁力就能直接提交到 115 离线下载。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('去登录'),
+          ),
+        ],
+      ),
+    );
+    if (go != true || !mounted) return;
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const HongguoLoginPage()));
+  }
+
+  void _snack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  /// 剧照截帧兜底（JavDB 没给剧照时）：先读缓存，命中直接
+  /// 回填；没命中才从现行在线解析（本地线路 / 123AV / PH
+  /// 按番号解析 → 验活）拿一条能播的流，无头截多帧、落缓
+  /// 存再回填。全程异步、不挡开页；任何一步失败就让剧照区
+  /// 保持不出，不弹窗、不拿封面冒充。截到的帧以 file: 引用
+  /// 进 _stills（渲染处按前缀分流，见 actressStillImage）。
+  Future<void> _captureStillsFallback() async {
+    if (!mounted || _code.isEmpty || _stills.isNotEmpty) return;
+    final cache = widget.stillCache ?? ActressStillCache();
+    ActressPlayTarget? target;
+    var sourceId = '';
+    // 缓存按来源分键：逐线先查缓存，任一命中即回填。
+    for (final line in _lines) {
+      final cached = await cache.read(_code, line.id);
+      if (!mounted) return;
+      if (cached.isNotEmpty) {
+        setState(() {
+          for (final path in cached.take(6)) {
+            final ref = 'file:$path';
+            if (!_stills.contains(ref)) _stills.add(ref);
+          }
+        });
+        return;
+      }
+    }
+    for (final line in _lines) {
+      try {
+        final found = await line.resolve().timeout(const Duration(seconds: 35));
+        if (found == null) continue;
+        if (!await _verify(found)) continue;
+        target = found;
+        sourceId = line.id;
+        break;
+      } catch (_) {
+        // 单线失败继续下一条。
+      }
+    }
+    if (!mounted || target == null) return;
+    final capturer = widget.stillCapturer ?? const MediaKitStillCapturer();
+    final frames = await capturer
+        .captureFrames(url: target.url, headers: target.headers, count: 5)
+        .timeout(const Duration(seconds: 90), onTimeout: () => const []);
+    if (!mounted || frames.isEmpty) return;
+    final paths = await cache.write(_code, sourceId, frames);
+    if (!mounted) return;
+    setState(() {
+      if (paths.isNotEmpty) {
+        for (final path in paths.take(6)) {
+          final ref = 'file:$path';
+          if (!_stills.contains(ref)) _stills.add(ref);
+        }
+      } else {
+        // 落盘失败：帧只在内存里没法引用，宁可不出也不假装。
+      }
+    });
+  }
+
+  Future<void> _loadAlsoStarred() async {
+    if (_cast.isEmpty || _alsoStarred.isNotEmpty) return;
+    try {
+      final result = await widget.fallback
+          .handle({'op': 'works', 'actress': _cast.first.name, 'page': 1})
+          .timeout(const Duration(seconds: 20));
+      if (!mounted || result['ok'] != true) return;
+      setState(() {
+        _alsoStarred = [
+          for (final row in (result['items'] as List? ?? const []))
+            if (row is Map &&
+                (row['vodId'] ?? '').toString().toLowerCase() !=
+                    _code.toLowerCase())
+              Map<String, dynamic>.from(row),
+        ].take(10).toList();
+      });
+    } catch (_) {
+      // 查不到就整区不显示，不编数据。
+    }
+  }
+
+  /// 线路内部失败原因：只留中文人话，异常原文一律吞掉映射
+  /// （2026-11-27 错误文案中文化令）。线路不上屏后这只是内
+  /// 部记录口径，仍不许把英文异常原文带出去。
+  String _lineErrorText(Object error) =>
+      actressErrorText(error, fallback: '取地址失败');
+
+  // ================= 起播（页内） =================
+
+  Future<bool> _verify(ActressPlayTarget target) async {
+    try {
+      final uri = Uri.tryParse(target.url);
+      if (uri == null || uri.host.isEmpty) return false;
+      final probe = widget.probeFetch ?? probeStreamHead;
+      final response = await probe(
+        target.url,
+        target.headers,
+        const Duration(seconds: 5),
+      );
+      return feedProbePlayable(uri, response);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 海报播放键：全部线路竞速——本地线路直接验活，在线线
+  /// 路边搜边验，谁先验活谁先播；主竞速总闸 [raceGate]
+  /// （40 秒）。MJV 现拉后补线不进主竞速：主线先出结果
+  /// 先播，后补线随后验活完只入换线池（播中报错时经
+  /// _onInlinePlaybackError 自动换上）；主线全灭时不在
+  /// 总闸处提前定死「暂无可播线路」，再给后补线
+  /// [lateLineWindow] 的窗口等它接上，窗口耗尽才定。
+  /// 进页自动起播（裁决 #13，2026-11-30 用户令「所有视频
+  /// 进入详情页自动播放」在演员库作品详情页的落点）：三入
+  /// 口线路装配完各调一次（备忘挡重入），走既有 [_playBest]
+  /// 分层竞速——数据库线路优先、缓存其次、在线竞速第一条
+  /// 验活的开播，断点续播在 _startPlayback 内照旧；全灭停
+  /// 在本页、海报区出中文「暂无可播线路」（_playBest 既有
+  /// 收尾）。海报播放键保留：全灭后点它重试。自动播只走
+  /// 本页播放门面（_playBest → _startPlayback），不另起旁
+  /// 路；JavDB 区探到的跨站线经 onProbeFound 进同一线路
+  /// 池，区内自动播的「未开页签」门在本页已摘（见
+  /// JavdbDetailSections 的 autoPlayNeedsTabOpen 传参）。
+  var _autoPlayKicked = false;
+
+  void _kickAutoPlay() {
+    if (_autoPlayKicked) return;
+    _autoPlayKicked = true;
+    unawaited(_playBest());
+  }
+
+  Future<void> _playBest() async {
+    if (_playBusy || _playingUrl != null) return;
+    if (_lines.isEmpty && _lateLines.isEmpty) {
+      setState(() => _playError = '暂无可播线路');
+      return;
+    }
+    // 手动重试（全灭后点海报播放键）：上一轮查找失败的线
+    // 清掉期约重搜——失败可重试是口径（2026-11-30 自查
+    // #3），探空（确实没有）的线不重搜。自动首播时
+    // _playError 为空、不触发本段。
+    if (_playError != null) {
+      var resetAny = false;
+      for (final line in _lines) {
+        if (line.status == _LineStatus.failed && line.resolver != null) {
+          line.resolveFuture = null;
+          line.status = _LineStatus.searching;
+          line.note = '';
+          resetAny = true;
+          unawaited(_runLineSearch(line));
+        }
+      }
+      if (resetAny) {
+        // 等重搜落定再竞速（单线搜索自带超时，不会久等）。
+        await Future.wait([
+          for (final line in _lines)
+            if (line.status == _LineStatus.searching)
+              // 单线重搜失败只让该线落 failed（_runLineSearch 已记），
+              // 这里等落定不许把异常抛成未处理异步错误。
+              line.resolve().then((_) => null, onError: (_) => null),
+        ]).timeout(widget.raceGate, onTimeout: () => const []);
+      }
+    }
+    setState(() {
+      _playBusy = true;
+      _playError = null;
+    });
+    // 优先级分层（2026-11-29 线路缓存接进后钉死，与双边同
+    // 令一致）：数据库线路（local-*）第一、缓存线路
+    // （cache:*）第二、搜线第三。低层线路先验活只能候选
+    // 暂存，高层线路全部落定（验活过或全灭）才轮得到它；
+    // 高层有验活者立即胜出。总闸到点时已有候选就用候选，
+    // 不把已验活的线路白白丢掉。
+    int tierOf(_Line line) => line.id.startsWith('local-')
+        ? 0
+        : line.id.startsWith(_cacheLinePrefix)
+        ? 1
+        : 2;
+    final remaining = <int, int>{};
+    for (final line in _lines) {
+      remaining[tierOf(line)] = (remaining[tierOf(line)] ?? 0) + 1;
+    }
+    final completer = Completer<(_Line, ActressPlayTarget)?>();
+    (_Line, ActressPlayTarget)? held;
+    void maybeComplete() {
+      if (completer.isCompleted) return;
+      final candidate = held;
+      if (candidate != null) {
+        final heldTier = tierOf(candidate.$1);
+        var higherSettled = true;
+        for (var t = 0; t < heldTier; t++) {
+          if ((remaining[t] ?? 0) > 0) {
+            higherSettled = false;
+            break;
+          }
+        }
+        if (higherSettled) {
+          completer.complete(candidate);
+          return;
+        }
+      }
+      if (remaining.values.every((count) => count == 0)) {
+        completer.complete(held);
+      }
+    }
+
+    if (_lines.isEmpty) completer.complete(null);
+    for (final line in _lines) {
+      unawaited(() async {
+        try {
+          final target = await line.resolve();
+          if (target != null && await _verify(target)) {
+            line.verified = true;
+            if (held == null || tierOf(line) < tierOf(held!.$1)) {
+              held = (line, target);
+            }
+          }
+        } catch (_) {
+          // 单线失败不拖垮竞速，其余线继续。
+        } finally {
+          remaining[tierOf(line)] = (remaining[tierOf(line)] ?? 1) - 1;
+          maybeComplete();
+          // 每条线落定都可能改自动预约的最优人选。
+          _refreshAutoReservation();
+        }
+      }());
+    }
+    final winner = await completer.future.timeout(
+      widget.raceGate,
+      onTimeout: () => held,
+    );
+    if (!mounted) return;
+    if (winner != null) {
+      setState(() => _playBusy = false);
+      await _startPlayback(winner.$1, winner.$2);
+      // 主线已播：后补线继续在后台拉，验活后入换线池。
+      unawaited(_adoptLateLines());
+      return;
+    }
+    // 主竞速全灭：后补线还在拉就等它，不提前定死。
+    final lateWinner = await _waitLateWinner();
+    if (!mounted) return;
+    setState(() => _playBusy = false);
+    if (lateWinner == null) {
+      // 两态分开（2026-11-30 自查 #3）：有线是「查找失败」
+      // （网络/站点异常）时如实报失败原因，不许冒充「暂无
+      // 可播线路」；全部线都探空（确实没有）才报暂无。
+      // 海报播放键即重试入口（失败线会重搜，见 _playBest
+      // 开头）。
+      final failed = _lines
+          .where((line) => line.status == _LineStatus.failed)
+          .toList();
+      setState(() {
+        _playError = failed.isNotEmpty
+            ? '线路查找失败：${failed.first.note}，点播放键重试'
+            : '暂无可播线路';
+      });
+      return;
+    }
+    await _startPlayback(lateWinner.$1, lateWinner.$2);
+  }
+
+  /// 等后补线（MJV 现拉）在 [lateLineWindow] 内出结果并
+  /// 验活：首个验活的返回；全灭/超时返回 null。resolve
+  /// 期约与开页后台搜索共用同一份，不重复取。
+  Future<(_Line, ActressPlayTarget)?> _waitLateWinner() async {
+    if (_lateLines.isEmpty) return null;
+    final completer = Completer<(_Line, ActressPlayTarget)?>();
+    var remaining = _lateLines.length;
+    for (final line in _lateLines) {
+      unawaited(() async {
+        try {
+          final target = await line.resolve();
+          if (target != null && await _verify(target)) {
+            line.verified = true;
+            if (!completer.isCompleted) completer.complete((line, target));
+          }
+        } catch (_) {
+          // 后补线单线失败不拖垮其余后补线。
+        } finally {
+          remaining--;
+          if (remaining == 0 && !completer.isCompleted) {
+            completer.complete(null);
+          }
+        }
+      }());
+    }
+    return completer.future.timeout(
+      widget.lateLineWindow,
+      onTimeout: () => null,
+    );
+  }
+
+  /// 后补线事后入池：主线已起播后，后补线拉到并验活就
+  /// 追加进 _lines（target 已缓存），播中报错时既有自动
+  /// 换线机件会把它换上；拉不到/验不活就静默丢弃。
+  Future<void> _adoptLateLines() async {
+    for (final line in _lateLines) {
+      try {
+        final target = await line.resolve();
+        if (!mounted || target == null) continue;
+        if (!await _verify(target)) continue;
+        line.verified = true;
+        if (!mounted) return;
+        setState(() {
+          if (!_lines.any((row) => row.id == line.id)) _lines.add(line);
+        });
+        _refreshAutoReservation();
+      } catch (_) {
+        // 后补线入池失败静默：主线照常播。
+      }
+    }
+  }
+
+  Future<void> _startPlayback(_Line line, ActressPlayTarget target) async {
+    final prep =
+        widget.playUrlPrep ??
+        (String url, Map<String, String> headers) async {
+          if (headers.isEmpty) return url;
+          return LocalMediaProxy.instance.register(
+            targetUrl: url,
+            headers: headers,
+          );
+        };
+    final url = await prep(target.url, target.headers);
+    if (!mounted) return;
+    // 记忆播放：起播前读本作品的历史条目，按统一判定算续播
+    // 位置（看完/开头几秒不续）。此前这里恒清零，内嵌面永远
+    // 从头播——全屏存下的进度也接不上。
+    Duration? resume;
+    try {
+      final saved = await PlayerHistory(
+        LibraryStore.instance,
+      ).load(_historyBookId);
+      resume = PlaybackResume.resumePositionFromEntry(saved);
+    } catch (_) {
+      // 历史读不到不挡起播：从头播。
+    }
+    if (!mounted) return;
+    _autoTried
+      ..clear()
+      ..add(line.id);
+    _playingTarget = target;
+    setState(() {
+      _playingLineId = line.id;
+      _playingUrl = url;
+      _resumePosition = resume;
+      _playError = null;
+      for (final row in _lines) {
+        row.nowPlaying = row.id == line.id;
+      }
+    });
+    // 起播落定：为新一条正在播的线重挑自动预约（排除它自己）。
+    _refreshAutoReservation();
+  }
+
+  /// 真出画回调（内嵌播放器 playing＋进度>0 才报）：搜线
+  /// 线路（含缓存线本身）此刻才落缓存——只是搜到/验活/递
+  /// 给播放器都不算数（与火蚁保存时机同口径）。数据库线
+  /// 路、网盘池、磁力网盘线不入缓存：库线在场缓存不抢先
+  /// 是优先级的事，把库线存进缓存则是无用且易陈旧。
+  /// 缓存线真播成 = 刷新它的成功时间（同源覆盖同一份）。
+  void _handlePlaybackStarted() {
+    final lineId = _playingLineId;
+    final target = _playingTarget;
+    if (lineId == null || target == null || _code.isEmpty) return;
+    _startedLineIds.add(lineId);
+    final sourceId = lineId.startsWith(_cacheLinePrefix)
+        ? lineId.substring(_cacheLinePrefix.length)
+        : lineId;
+    if (!_isSearchLineId(sourceId)) return;
+    final label =
+        _lines.where((row) => row.id == lineId).firstOrNull?.label ?? '';
+    unawaited(
+      _lineCache.recordSuccess(
+        _code,
+        CachedActressLine(
+          sourceId: sourceId,
+          sourceLabel: label,
+          url: target.url,
+          headers: target.headers,
+          savedAtMs: 0,
+          lastSuccessAtMs: 0,
+        ),
+      ),
+    );
+  }
+
+  /// 页内播放器报错：自动换线——判死切线序（裁决 #6）：
+  /// ① 系统自动预约（2026-11-30，预搜落定的最优候选，会
+  /// 话级）→ ② 持久预约（用户此前给这部作品指定过的备选
+  /// 线路，跨会话落盘）→ ③ 既有池序第一条还没试过的线路
+  /// （先验活再换）；试过的线都记进 [_autoTried] 不重复
+  /// 试，全试完就把错误留在播放器区，不死循环。
+  void _onInlinePlaybackError(String message) {
+    if (!mounted) return;
+    final current = _playingLineId;
+    if (current != null) {
+      _autoTried.add(current);
+      // 缓存线播死（本页从没真出画过就报错）：删掉该家缓
+      // 存，下面既有自动换线会落到搜线重新搜；本页已真播
+      // 成功过的缓存来源中途报错不误删（与火蚁同口径）。
+      if (current.startsWith(_cacheLinePrefix) &&
+          !_startedLineIds.contains(current) &&
+          _code.isNotEmpty) {
+        unawaited(
+          _lineCache.removeLine(
+            _code,
+            current.substring(_cacheLinePrefix.length),
+          ),
+        );
+      }
+    }
+    // 判死当口重挑预约（池状态可能刚被迟到的搜线结果改过）。
+    _refreshAutoReservation();
+    unawaited(() async {
+      final attempts = <_Line>[];
+      // ① 会话自动预约（预搜落定的最优候选）。
+      final reservedId = _autoReservedLineId;
+      if (reservedId != null) {
+        final reserved = _lines
+            .where((row) => row.id == reservedId)
+            .firstOrNull;
+        if (reserved != null && !_autoTried.contains(reserved.id)) {
+          attempts.add(reserved);
+        }
+      }
+      // ② 持久预约（裁决 #6 第二顺位）：读取在进页后已起
+      // 跑（见 _refreshAutoReservation 的预热），这里只等它
+      // 落定；读不到/对不上当没预约，落回池序。
+      final persistent = await _persistentReservation();
+      if (!mounted) return;
+      if (persistent != null) {
+        final line = _lineForReservedSource(persistent.sourceId);
+        if (line != null &&
+            !_autoTried.contains(line.id) &&
+            !attempts.any((row) => row.id == line.id)) {
+          attempts.add(line);
+        }
+      }
+      // ③ 池序第一条还没试过的可播线路。
+      for (final line in _lines) {
+        if (_autoTried.contains(line.id)) continue;
+        if (attempts.any((row) => row.id == line.id)) continue;
+        // 已探空/已失败的线路没有可播地址，挑中它只会让换线
+        // 空转收场（网盘池未登入时恒为空线）：跳过，落到后面
+        // 真能搜的线路上——缓存线播死回落重搜靠这一步成立。
+        if (line.status == _LineStatus.empty ||
+            line.status == _LineStatus.failed) {
+          continue;
+        }
+        if (line.target != null || line.resolver != null) {
+          attempts.add(line);
+          break;
+        }
+      }
+      for (final candidate in attempts) {
+        _autoTried.add(candidate.id);
+        try {
+          final target = await candidate.resolve().timeout(
+            const Duration(seconds: 40),
+          );
+          if (!mounted || target == null) continue;
+          if (!await _verify(target)) continue;
+          candidate.verified = true;
+          await _startPlayback(candidate, target);
+          return;
+        } catch (_) {
+          // 这条切不成，试下一条（预约 → 池序）。
+        }
+      }
+      // 全试完：停在当前错误态，等用户点海报重试。
+    }());
+  }
+
+  /// 全屏（同片库详情页路径）：内嵌播放器点全屏时已先销毁
+  /// 自有播放器并把进度递来；这里卸载内嵌控件、推整页
+  /// PlayerPage（openFullScreen 进页即横屏全屏，与片库同一
+  /// 套播放页/全屏机制，音轨字幕/跳过片头片尾等能力随播放
+  /// 页自带）。取流直接回当前已备好的地址，不重走竞速。
+  /// 退出整页后回读它存进历史的进度（读不到就用进全屏时
+  /// 的进度兜底），原地恢复内嵌播放，进度不丢。
+  /// 内嵌播放进度落盘（记忆播放）：条目形状与全屏 PlayerPage
+  /// 写的逐字同形、同一个键（[_historyBookId]），两个面共用
+  /// 一条记忆。episodeId 记当次线路 id（与全屏面一致）；恢复
+  /// 时不按线路对位——同一作品换线路也续同一时间轴。
+  /// watchedSeconds 不传：观看时长/修为由全屏面与会话各自的
+  /// 既有记账负责，这里不重复记。
+  void _saveInlineProgress(Duration position, Duration duration) {
+    final bookId = _historyBookId;
+    final durationMs = duration.inMilliseconds;
+    final positionMs = position.inMilliseconds.clamp(
+      0,
+      durationMs > 0 ? durationMs : position.inMilliseconds,
+    );
+    unawaited(
+      PlayerHistory(LibraryStore.instance).save({
+        'id': bookId,
+        'kind': 'video',
+        'title': _title.isEmpty ? _code : _title,
+        'bookId': bookId,
+        'seriesId': bookId,
+        'episodeId': _playingLineId ?? bookId,
+        'chapterId': _playingLineId ?? bookId,
+        'episode': 0,
+        'progress': durationMs > 0 ? positionMs / durationMs : 0.0,
+        'position': positionMs / 1000,
+        'duration': durationMs / 1000,
+        'maxScroll': durationMs / 1000,
+        'cover': _poster,
+        'time': DateTime.now().millisecondsSinceEpoch,
+      }),
+    );
+  }
+
+  Future<void> _openFullscreenPlayer(Duration position) async {
+    final url = _playingUrl;
+    final lineId = _playingLineId;
+    if (url == null) return;
+    final bookId = _historyBookId;
+    final title = _title.isEmpty ? _code : _title;
+    setState(() => _playingUrl = null);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => KernelPlayerPage(
+          bookId: bookId,
+          kind: 'video',
+          title: title,
+          cover: _poster,
+          eps: [
+            Chapter(itemId: lineId ?? bookId, title: title, volumeName: ''),
+          ],
+          startIndex: 0,
+          startPosition: position,
+          openFullScreen: true,
+          // 借来的全屏页：退出全屏直接退页，回到本页恢复内嵌
+          // 舞台续播（下方 push 返回后的恢复逻辑接住）。
+          popOnFullscreenExit: true,
+          shortSeries: false,
+          cultivationCategory: CultivationCategory.video,
+          contentLoader: (_) async => {'video_url': url, 'key_hex': ''},
+          playerFactory: widget.playerFactory,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    var back = position;
+    try {
+      final saved = await PlayerHistory(LibraryStore.instance).load(bookId);
+      if (saved != null) {
+        // 有条目就按统一判定：看完/开头几秒回零，不再把满位
+        // 位置原样塞回内嵌面（此前读裸 position，看完一遍再
+        // 回来会停在片尾）。
+        back = PlaybackResume.resumePositionFromEntry(saved) ?? Duration.zero;
+      }
+    } catch (_) {
+      // 历史读不到不挡恢复：用进全屏时的进度兜底。
+    }
+    if (!mounted) return;
+    setState(() {
+      _playingLineId = lineId;
+      _playingUrl = url;
+      _resumePosition = back;
+    });
+  }
+
+  // ================= 界面 =================
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Neon.bg,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            _topBar(),
+            _posterArea(),
+            Expanded(child: _scrollBody()),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _topBar() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
+      decoration: BoxDecoration(
+        color: Neon.bg,
+        border: Border(
+          bottom: BorderSide(color: Neon.violet.withValues(alpha: .55)),
+        ),
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            key: const ValueKey('work-detail-back'),
+            icon: Icon(Icons.arrow_back_rounded, color: Neon.text),
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          Container(
+            width: 30,
+            height: 44,
+            decoration: actressNeonCardDecoration(radius: 4),
+            clipBehavior: Clip.antiAlias,
+            child: _poster.isEmpty
+                ? const SizedBox.shrink()
+                : ActressNetImage(url: _poster),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _code.isNotEmpty ? _code : '作品详情',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Neon.text,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                Text(
+                  _title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: Neon.textDim, fontSize: 11.5),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('work-detail-search'),
+            tooltip: '按番号搜索',
+            icon: Icon(Icons.search_rounded, color: Neon.textDim),
+            onPressed: _code.isEmpty
+                ? null
+                : () => widget.onSearchCode?.call(_code),
+          ),
+          IconButton(
+            key: const ValueKey('work-detail-more'),
+            tooltip: '更多',
+            icon: Icon(Icons.more_vert_rounded, color: Neon.textDim),
+            onPressed: () => unawaited(_showMoreSheet()),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showMoreSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Neon.surface,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_code.isNotEmpty)
+              ListTile(
+                leading: Icon(Icons.copy_rounded, color: Neon.cyan),
+                title: Text('复制番号', style: TextStyle(color: Neon.text)),
+                onTap: () async {
+                  await Clipboard.setData(ClipboardData(text: _code));
+                  if (!sheetContext.mounted) return;
+                  Navigator.of(sheetContext).pop();
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(const SnackBar(content: Text('番号已复制')));
+                },
+              ),
+            ListTile(
+              leading: Icon(Icons.title_rounded, color: Neon.cyan),
+              title: Text('复制标题', style: TextStyle(color: Neon.text)),
+              onTap: () async {
+                await Clipboard.setData(ClipboardData(text: _title));
+                if (!sheetContext.mounted) return;
+                Navigator.of(sheetContext).pop();
+                if (!mounted) return;
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('标题已复制')));
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 磁力播放等待态（海报区原地）：毛玻璃底不变，中央摆
+  /// 状态实显（提交/秒下/离线中 x%/排队）+ 取消等待。取
+  /// 消后回海报态，播放键照常走三池竞速。
+  Widget _magnetWaitStage() {
+    final progress = _magnetPlayProgress!;
+    return Stack(
+      key: const ValueKey('work-detail-magnet-wait'),
+      fit: StackFit.expand,
+      children: [
+        if (_poster.isNotEmpty)
+          ImageFiltered(
+            imageFilter: ui.ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+            child: ActressNetImage(url: _poster),
+          )
+        else
+          const ColoredBox(color: Color(0xFF171021)),
+        const ColoredBox(color: Color(0x59000000)),
+        Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CircularProgressIndicator(
+                  color: Colors.white,
+                  strokeWidth: 2.5,
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  progress.message,
+                  key: const ValueKey('work-detail-magnet-wait-message'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                ),
+                if (progress.percent != null) ...[
+                  const SizedBox(height: 10),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 220),
+                    child: LinearProgressIndicator(
+                      value: progress.percent,
+                      color: Neon.cyan,
+                      backgroundColor: Colors.white24,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                TextButton(
+                  key: const ValueKey('work-detail-magnet-play-cancel'),
+                  onPressed: _cancelMagnetPlay,
+                  child: const Text(
+                    '取消等待',
+                    style: TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 海报/播放器区（钉顶）：未起播是页面底色 + 海报按自身
+  /// 比例完整显示 + 正中央圆形播放键；起播后原地换成内嵌
+  /// 播放器。
+  Widget _posterArea() {
+    final playingUrl = _playingUrl;
+    return AspectRatio(
+      key: const ValueKey('work-detail-stage'),
+      aspectRatio: 16 / 10,
+      child: playingUrl != null
+          ? ActressInlinePlayer(
+              key: ValueKey('inline-$_playingLineId-$_playingUrl'),
+              url: playingUrl,
+              poster: _poster,
+              title: _code.isNotEmpty ? _code : _title,
+              playerFactory: widget.playerFactory,
+              onPlaybackError: _onInlinePlaybackError,
+              onPlaybackStarted: _handlePlaybackStarted,
+              onFullscreen: (position) =>
+                  unawaited(_openFullscreenPlayer(position)),
+              onProgressReport: _saveInlineProgress,
+              startPosition: _resumePosition,
+            )
+          : _magnetPlayProgress != null
+          ? _magnetWaitStage()
+          : Stack(
+              fit: StackFit.expand,
+              children: [
+                // 舞台底就是页面底色：不拿同图放大打底、不模糊
+                // （2026-12-04 用户纠正：演员库详情页不是海报
+                // 墙，否掉 12.22 的同图模糊补边）。
+                ColoredBox(color: Neon.bg),
+                // 海报按自身比例完整显示：框随图比例走——宽图
+                // 宽度占满舞台、高度按比例；舞台本身是最大高
+                // 度上限（16/10 钉顶区兼内嵌播放器框），高图超
+                // 限时在上限内 contain 整图、两侧留白为底色。
+                // 全程不裁、不拉变形、不模糊填充。
+                if (_poster.isNotEmpty)
+                  ActressNetImage(
+                    url: _poster,
+                    fit: BoxFit.contain,
+                    onRetry: () => setState(() {}),
+                  )
+                else
+                  Center(
+                    child: Text(
+                      _code.isEmpty ? '暂无海报' : _code,
+                      style: TextStyle(color: Neon.textDim),
+                    ),
+                  ),
+                Positioned.fill(
+                  child: GestureDetector(
+                    key: const ValueKey('work-detail-poster-play'),
+                    behavior: HitTestBehavior.translucent,
+                    onTap: () => unawaited(_playBest()),
+                  ),
+                ),
+                // 播放键在海报正中央（2026-11-27 用户令，由右下改居中）。
+                // IgnorePointer：键只是视觉提示，点击穿透到海报
+                // 手势层（整张海报可点起播），别让键挡住点按。
+                Center(
+                  child: IgnorePointer(
+                    child: Container(
+                      key: const ValueKey('work-detail-play-button'),
+                      width: 54,
+                      height: 54,
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: .45),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white24),
+                      ),
+                      child: _playBusy
+                          ? const Padding(
+                              padding: EdgeInsets.all(15),
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2.5,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.play_arrow_rounded,
+                              color: Colors.white,
+                              size: 32,
+                            ),
+                    ),
+                  ),
+                ),
+                if (_playBusy)
+                  const Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 16,
+                    child: Text(
+                      '正在搜索可播线路…',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white, fontSize: 12),
+                    ),
+                  ),
+                if (_playError != null && !_playBusy)
+                  Positioned(
+                    left: 14,
+                    right: 14,
+                    bottom: 14,
+                    child: Text(
+                      _playError!,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFFFF9E9E),
+                        fontSize: 12,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+    );
+  }
+
+  Widget _scrollBody() {
+    if (_loading) {
+      return Center(child: CircularProgressIndicator(color: Neon.pink));
+    }
+    if (_loadError != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _loadError!,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Neon.textDim, fontSize: 13),
+              ),
+              const SizedBox(height: 14),
+              ActressNeonPill(
+                label: '重试',
+                selected: true,
+                onTap: () => unawaited(_loadLocalDetail()),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return ListView(
+      key: const ValueKey('work-detail-scroll'),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 36),
+      children: [
+        // 大标题 + 「翻译」切换（AvPlay 版式）：有译名/原名
+        // 数据才出切换，没数据不显示、不编造。
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                _showAltTitle && _altTitle.isNotEmpty
+                    ? _altTitle
+                    : (_title.isEmpty ? _code : _title),
+                key: const ValueKey('work-detail-title'),
+                style: TextStyle(
+                  color: Neon.text,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  height: 1.4,
+                ),
+              ),
+            ),
+            if (_altTitle.isNotEmpty)
+              InkWell(
+                key: const ValueKey('work-detail-translate-toggle'),
+                onTap: () => setState(() => _showAltTitle = !_showAltTitle),
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(8, 4, 0, 4),
+                  child: Text(
+                    '[翻译]',
+                    style: TextStyle(color: Neon.cyan, fontSize: 13),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        _infoCard(),
+        const SizedBox(height: 12),
+        _shelfAndRoomButtons(),
+        // 底线（2026-11-27 用户实报详情页全空白后定）：补全
+        // 链全部落定、仍没补到任何资料时，给一行中文说明，
+        // 不留海报标题以下全空白；番号信息卡与播放入口在
+        // 上面照常。有任何一区补到内容，这行就不出。
+        if (_fillSettled &&
+            _synopsis.isEmpty &&
+            _cast.isEmpty &&
+            _stills.isEmpty &&
+            _tags.isEmpty &&
+            _magnets.isEmpty &&
+            _alsoStarred.isEmpty &&
+            _mayLike.isEmpty) ...[
+          const SizedBox(height: 12),
+          Text(
+            _code.isNotEmpty
+                ? '详细资料暂时没补到（各源都没查到这部片的资料），播放不受影响。'
+                : '这部片暂时没有更多资料，播放不受影响。',
+            key: const ValueKey('work-detail-fill-note'),
+            style: TextStyle(color: Neon.textDim, fontSize: 12.5),
+          ),
+        ],
+        if (_synopsis.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          _sectionTitle('简介'),
+          const SizedBox(height: 6),
+          Text(
+            _synopsis,
+            style: TextStyle(color: Neon.textDim, fontSize: 13, height: 1.55),
+          ),
+        ],
+        if (_tags.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          _sectionTitle('相关分类'),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final tag in _tags)
+                ActressNeonPill(
+                  label: tag,
+                  selected: false,
+                  onTap: () => widget.onTag?.call(tag),
+                ),
+            ],
+          ),
+        ],
+        if (_cast.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          _sectionTitle('演员'),
+          const SizedBox(height: 8),
+          _castRow(),
+        ],
+        if (_stills.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              _sectionTitle('剧照'),
+              const Spacer(),
+              if (_stills.length > 3)
+                InkWell(
+                  key: const ValueKey('work-detail-stills-all'),
+                  onTap: () => _openStills(0, all: true),
+                  child: Text(
+                    '全部 ${_stills.length} >',
+                    style: TextStyle(color: Neon.textDim, fontSize: 12),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _stillsRow(),
+        ],
+        // 播放线路列表不上屏（2026-11-27 用户令隐藏）：海报
+        // 播放键背后自动竞速（本地 → 123AV → PH），全灭在播
+        // 放区显示「暂无可播线路」；线路状态文案不上屏。
+        // 裁决：AvPlay 的「在线平台」行与隐藏令相撞，以隐藏
+        // 令为准——不摆线路/平台列表、不单列平台行。
+        if (_magnets.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          _sectionTitle('下载链接'),
+          const SizedBox(height: 8),
+          _magnetsSection(),
+        ],
+        if (_dbMagnets.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          _sectionTitle('磁力（库内）'),
+          const SizedBox(height: 8),
+          _dbMagnetsSection(),
+        ],
+        if (_alsoStarred.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          _sectionTitle('她们还演出过'),
+          const SizedBox(height: 8),
+          _worksRail(_alsoStarred, 'also'),
+        ],
+        if (_mayLike.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          _sectionTitle('你可能也喜欢'),
+          const SizedBox(height: 8),
+          _worksRail(_mayLike, 'like'),
+        ],
+        // JavDB 三件（评论/相关清单/在线播放）：滚动内容最末尾的
+        // 独立内容区，与海报播放键背后的竞速/隐藏线路口径无关；
+        // 番号解析无精确命中时组件自己不渲染。在线页签除固定
+        // 六家外一并搜本地站（localPlans）；探到的线路经
+        // onProbeFound 接入本页线路池当真线路（新令 5），自动
+        // 播受数据库优先压住（新令 6，见 _javdbAutoPlaySuppressed）。
+        if (_code.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          JavdbDetailSections(
+            code: _code,
+            client: _javdb,
+            repository: widget.repository,
+            onPlayLine: _playJavdbOnlineLine,
+            probeService: widget.javdbProbeService,
+            localPlans: _localPlansForJavdbSections,
+            onAutoPlayLine: _autoPlayJavdbOnlineLine,
+            onProbeFound: _adoptCrossSiteResult,
+            autoPlaySuppressed: _javdbAutoPlaySuppressed,
+            // 裁决 #13：本页进页自动起播，预搜批「未开页签
+            // 不自动播」的门在本页摘除（片库详情页仍保留）。
+            autoPlayNeedsTabOpen: false,
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// 本地站探活计划（JavDB 在线页签用）：照 ActressPlayChain
+  /// 的取法，用共享 LocalStore 现算 planCrossSiteRows，页面
+  /// 生命周期内只算一次。站表读不到时回空表（页签只剩固定
+  /// 六家），不挡页签主链。当前作品来源（数据库/ Dart 在线
+  /// 源）不是计划里的站，不需要剔除；与六家同站的去重在组
+  /// 件合并时做。
+  List<CrossSiteRowPlan>? _javdbLocalPlans;
+
+  List<CrossSiteRowPlan> get _localPlansForJavdbSections {
+    final cached = _javdbLocalPlans;
+    if (cached != null) return cached;
+    List<CrossSiteRowPlan> plans;
+    try {
+      final store = LocalStore.instance;
+      plans = planCrossSiteRows(
+        sites: store.visibleSources,
+        siteVisible: store.siteVisible,
+      );
+    } catch (_) {
+      plans = const [];
+    }
+    return _javdbLocalPlans = plans;
+  }
+
+  /// 数据库已有可播直达线路：本地详情 playUrls 线（开页即带
+  /// target）或按番号反查线已解出地址。
+  bool get _hasPlayableDbLine {
+    for (final line in _lines) {
+      if (line.id.startsWith('local-') && line.target != null) return true;
+    }
+    return false;
+  }
+
+  /// 新令 6「数据库有就播放数据库」的自动播压住判定：库内
+  /// 磁力（_dbMagnets，走磁力播放流）在场、可播数据库线路在
+  /// 场、或按番号反查还没落定（在搜）——任一成立都不自动
+  /// 播搜到的线路；全部落定且一条都没有，才放行自动播。
+  bool get _javdbAutoPlaySuppressed {
+    if (_dbMagnets.isNotEmpty) return true;
+    if (_hasPlayableDbLine) return true;
+    for (final line in _lines) {
+      if (line.id == 'local-by-code' && line.status == _LineStatus.searching) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// 跨站线路在本页线路池里的 id：站 id + 版本 + 集序号，
+  /// 同一条线复用同一个 _Line，不重复登记。
+  String _crossSiteLineId(CrossSiteVersion version, CrossSiteLine line) =>
+      'xsite-${version.detail.drama.source}|${version.label}|'
+      '${line.episodeIndex}';
+
+  /// 新令 5「搜出来自动接入播放线路」：把页签探到的一条线路
+  /// 登记进本页线路池（追加在既有线路之后——数据库线路恒在
+  /// 前，搜到的只作备选），成为真线路：海报竞速可挑、播中
+  /// 报错自动换线会换到、点 chip 播的就是池里这一条。只追
+  /// 加不覆盖，回写天然无竞态覆盖问题。
+  _Line _registerCrossSiteLine(CrossSiteVersion version, CrossSiteLine line) {
+    final id = _crossSiteLineId(version, line);
+    for (final row in _lines) {
+      if (row.id == id) return row;
+    }
+    final created = _Line(
+      id: id,
+      label: version.label,
+      resolver: () => _resolveCrossSiteTarget(version, line),
+    );
+    // 探活已 found：状态直接 ready，地址点播/竞速时按需解。
+    created.status = _LineStatus.ready;
+    _lines.add(created);
+    // 跨站候选入池即纳入自动预约挑选（探明存在、ready 在前）。
+    _refreshAutoReservation();
+    return created;
+  }
+
+  /// 跨站线路取址：取版本详情里线路对应的集，走仓储 resolve
+  /// 解可播地址；解不出回 null（不抛、不提示，出口在调用方）。
+  Future<ActressPlayTarget?> _resolveCrossSiteTarget(
+    CrossSiteVersion version,
+    CrossSiteLine line,
+  ) async {
+    final episodes = version.detail.episodes;
+    if (line.episodeIndex < 0 || line.episodeIndex >= episodes.length) {
+      return null;
+    }
+    try {
+      final plan = await widget.repository.resolve(
+        version.detail.drama,
+        episodes[line.episodeIndex],
+      );
+      if (plan.url.isEmpty) return null;
+      return ActressPlayTarget(plan.url, plan.headers);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 探到线路的接入回写（组件 onProbeFound）：接入守卫（火
+  /// 蚁对账 ①②）——回写前以当下状态再验：数据库已有可播直
+  /// 达线路时，搜到的线路不进主线路池（页签内仍可手点播），
+  /// 防探活途中数据库线路刚落定还往池里塞备选造成优先级混
+  /// 乱。归属上只写本页自有线路池，不另起第二套线路体系，
+  /// 与本页开页补线流程（_appendOnlineLines）不双重补线。
+  void _adoptCrossSiteResult(CrossSiteProbeResult result) {
+    if (!mounted) return;
+    if (_hasPlayableDbLine) return;
+    for (final version in result.versions) {
+      for (final line in version.lines) {
+        _registerCrossSiteLine(version, line);
+      }
+    }
+  }
+
+  /// JavDB 在线播放页签的线路起播（手点）：走
+  /// [_startCrossSiteLine]，解不出地址只给中文提示，不动竞
+  /// 速与隐藏线路口径。
+  Future<void> _playJavdbOnlineLine(
+    CrossSiteVersion version,
+    CrossSiteLine line,
+  ) async {
+    if (await _startCrossSiteLine(version, line)) return;
+    if (!mounted) return;
+    _snack('这条线路暂时播不了');
+  }
+
+  /// JavDB 页签自动播：先登记进备选池，再以当下状态复验数
+  /// 据库优先（守卫②）——压住判定成立就只入池不起播；放行
+  /// 才走与手点同一条起播路。返回是否真起播。
+  Future<bool> _autoPlayJavdbOnlineLine(
+    CrossSiteVersion version,
+    CrossSiteLine line,
+  ) async {
+    _registerCrossSiteLine(version, line);
+    if (_javdbAutoPlaySuppressed) return false;
+    // 裁决 #13 后本页开页即由 _playBest 竞速起播：竞速进行
+    // 中或已起播时，区内自动播不再另起一条抢播（探到的线
+    // 已登记进线路池，竞速/换线自会用到）——报「已处理」
+    // 让区内自动播收手；竞速全灭后探到的线仍可经海报键
+    // 重跑 _playBest 命中。
+    if (_playBusy || _playingUrl != null) return true;
+    return _startCrossSiteLine(version, line);
+  }
+
+  /// 页签线路起播（手点与自动播共用）：登记进线路池后走仓
+  /// 储 resolve → 既有 _startPlayback 在海报区内嵌起播（与
+  /// 竞速赢家同一条路）。解出的地址写回池里那条线，竞速/
+  /// 换线复用同一份；解不出返回 false。
+  Future<bool> _startCrossSiteLine(
+    CrossSiteVersion version,
+    CrossSiteLine line,
+  ) async {
+    final playLine = _registerCrossSiteLine(version, line);
+    var target = playLine.target;
+    target ??= await _resolveCrossSiteTarget(version, line);
+    if (target == null) return false;
+    playLine.target = target;
+    playLine.verified = true;
+    await _startPlayback(playLine, target);
+    return true;
+  }
+
+  Widget _sectionTitle(String text) => Text(
+    text,
+    style: TextStyle(
+      color: Neon.text,
+      fontSize: 15,
+      fontWeight: FontWeight.w700,
+    ),
+  );
+
+  /// 「追剧」+「一起看」（2026-12-06 用户令）：版式照影视区详情页那套
+  /// ——粉紫渐变平铺按钮，一起看带影院图标。追剧写本机书架（书架页
+  /// 「影视」tab 找得到，点开回本页续播）；一起看拿本页线路池当分集，
+  /// 房主/跟播、聊天弹幕与影视区同一个房间实现。
+  Widget _shelfAndRoomButtons() {
+    return Column(
+      key: const ValueKey('work-detail-entry-buttons'),
+      children: [
+        SizedBox(
+          width: double.infinity,
+          child: ValueListenableBuilder<int>(
+            valueListenable: ShelfStore.instance.listenable,
+            builder: (context, _, _) {
+              final saved = ShelfStore.instance.contains('film', _shelfId);
+              return MoyiGradientButton(
+                key: const ValueKey('work-detail-follow'),
+                label: saved ? '已追剧' : '加入追剧',
+                icon: saved
+                    ? Icons.bookmark_rounded
+                    : Icons.bookmark_add_outlined,
+                trailing: const Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 18,
+                  color: Colors.white,
+                ),
+                enabled: _shelfId.isNotEmpty && !_shelfBusy,
+                onPressed: () => unawaited(_toggleShelf()),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: MoyiGradientButton(
+            key: const ValueKey('work-detail-watch-together'),
+            label: '一起看',
+            icon: Icons.theaters_outlined,
+            onPressed: () => unawaited(_openWatchTogetherRoom()),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 追剧的稳定键：本地库作品按 vodId（重装后重新灌库也对得上），
+  /// 在线作品按番号；两样都没有时退到播放历史的 bookId。
+  String get _shelfId {
+    final local = widget.localVodId;
+    if (local != null && local.trim().isNotEmpty)
+      return 'local:${local.trim()}';
+    final code = _code.trim();
+    if (code.isNotEmpty) return 'code:$code';
+    return _historyBookId;
+  }
+
+  /// 书架条目里记的打开地址：书架页据此回本页（演员库）。
+  String get _shelfSource {
+    final local = widget.localVodId;
+    if (local != null && local.trim().isNotEmpty) {
+      return 'actress:local:${local.trim()}';
+    }
+    return 'actress:code:${_code.trim()}';
+  }
+
+  String get _workTitle => _title.isEmpty ? _code : _title;
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _toggleShelf() async {
+    if (_shelfBusy) return;
+    final shelf = ShelfStore.instance;
+    if (!shelf.isReady) {
+      _toast('本地收藏暂不可用，请稍后重试');
+      return;
+    }
+    setState(() => _shelfBusy = true);
+    try {
+      final added = await shelf.toggle(
+        MediaItem(
+          id: _shelfId,
+          seriesId: _shelfId,
+          title: _workTitle,
+          cover: _poster,
+          author: _cast.isEmpty ? '' : _cast.first.name,
+          badge: '演员库',
+          ep: '',
+          kind: 'film',
+          source: _shelfSource,
+        ),
+      );
+      _toast(added ? '已加入追剧，书架「影视」里能找到' : '已取消追剧');
+    } catch (_) {
+      _toast('追剧失败，请重试');
+    } finally {
+      if (mounted) setState(() => _shelfBusy = false);
+    }
+  }
+
+  /// 开一起看：分集就是本页线路池（已定死取不到地址的线路不放进去，
+  /// 免得房间里点开一片死格）；真正取流在客人/房主播到那一集时才跑。
+  Future<void> _openWatchTogetherRoom() async {
+    final eps = <Chapter>[
+      for (final line in _lines)
+        if (line.status != _LineStatus.failed &&
+            line.status != _LineStatus.empty)
+          Chapter(itemId: line.id, title: line.label, volumeName: ''),
+    ];
+    if (eps.isEmpty) {
+      _toast('这部片还没搜到可用线路，等线路出来再开房间');
+      return;
+    }
+    final start = eps.indexWhere((e) => e.itemId == _playingLineId);
+    await openWatchTogether(
+      context,
+      title: _workTitle,
+      eps: eps,
+      startIndex: start >= 0 ? start : 0,
+      resolver: _resolveRoomEpisode,
+    );
+  }
+
+  /// 房间取流：按分集 id 回本页线路池，取到直链和头就交出去。
+  Future<EpisodeSource> _resolveRoomEpisode(Chapter chapter) async {
+    _Line? matched;
+    for (final row in _lines) {
+      if (row.id == chapter.itemId) {
+        matched = row;
+        break;
+      }
+    }
+    if (matched == null) throw StateError('这条线路已经不在本页了');
+    final target = await matched.resolve();
+    if (target == null) throw StateError('这条线路取不到播放地址');
+    return EpisodeSource(
+      target.url,
+      '',
+      const [],
+      null,
+      const [],
+      target.headers,
+    );
+  }
+
+  Widget _infoCard() {
+    final rows = <(String, String, bool)>[
+      if (_code.isNotEmpty) ('番号', _code, true),
+      if (_date.isNotEmpty) ('发行日期', _date, false),
+      if (_duration.isNotEmpty) ('长度', _duration, false),
+      if (_maker.isNotEmpty) ('制作商', _maker, false),
+      if (_series.isNotEmpty) ('系列', _series, false),
+      if (_director.isNotEmpty) ('导演', _director, false),
+      if (_typeName.isNotEmpty) ('类型', _typeName, false),
+      if (_score.isNotEmpty)
+        ('评分', _scoreCount > 0 ? '$_score（共 $_scoreCount 人评分）' : _score, false),
+    ];
+    if (rows.isEmpty) return const SizedBox.shrink();
+    return Stack(
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+          decoration: actressNeonCardDecoration(radius: 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final (label, value, copyable) in rows)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 76,
+                        child: Text(
+                          '$label：',
+                          style: TextStyle(color: Neon.textDim, fontSize: 13.5),
+                        ),
+                      ),
+                      Expanded(
+                        child: copyable
+                            ? InkWell(
+                                key: const ValueKey('work-detail-copy-code'),
+                                onTap: () async {
+                                  await Clipboard.setData(
+                                    ClipboardData(text: value),
+                                  );
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text('番号已复制')),
+                                  );
+                                },
+                                child: Text(
+                                  value,
+                                  style: TextStyle(
+                                    color: Neon.text,
+                                    fontSize: 13.5,
+                                    decoration: TextDecoration.underline,
+                                  ),
+                                ),
+                              )
+                            : Text(
+                                value,
+                                style: TextStyle(
+                                  color: Neon.text,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        // 评分缎带：只有 JavDB 接口给了真评分才挂，没数据不挂、
+        // 不编数字（用户令）。
+        if (_score.isNotEmpty)
+          Positioned(
+            right: 14,
+            top: 0,
+            child: Container(
+              key: const ValueKey('work-detail-score-ribbon'),
+              padding: const EdgeInsets.fromLTRB(8, 6, 8, 10),
+              decoration: const BoxDecoration(
+                color: Color(0xFFF2B33D),
+                borderRadius: BorderRadius.vertical(bottom: Radius.circular(4)),
+              ),
+              child: Text(
+                _score,
+                style: const TextStyle(
+                  color: Color(0xFF4A2F00),
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 下载链接区：只有 JavDB 真返回磁力条目才出现；条目带
+  /// 高清标记/体积/日期等字段有啥摆啥。打开页时自动离线
+  /// 一轮（见 _runAutoOffline），状态只在这里摆一行小字；
+  /// 点按条目走 115 离线提交分流（手动兜底，见
+  /// _onMagnetTap），长按条目与行尾复制按钮复制磁力链接
+  /// 并提示「已复制」；交过的行打「已提交」标。
+  Widget _magnetsSection() {
+    return Container(
+      key: const ValueKey('work-detail-magnets'),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
+      decoration: actressNeonCardDecoration(radius: 12),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2, bottom: 2),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '点按磁力提交到 115 离线下载，长按复制链接',
+                    style: TextStyle(color: Neon.textDim, fontSize: 12),
+                  ),
+                ),
+                TextButton.icon(
+                  key: const ValueKey('work-detail-magnet-play'),
+                  onPressed: _magnetPlayProgress != null
+                      ? null
+                      : () => unawaited(_startMagnetPlay()),
+                  icon: const Icon(Icons.play_circle_fill_rounded, size: 18),
+                  label: const Text('磁力播放'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: Neon.cyan,
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_pan115Vip)
+            const Padding(
+              key: ValueKey('work-detail-pan115-vip'),
+              padding: EdgeInsets.only(top: 1, bottom: 3),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '115 网盘 · 会员',
+                  style: TextStyle(color: Color(0xFF55B16C), fontSize: 12),
+                ),
+              ),
+            ),
+          if (_magnetPlayProgress != null && _playingUrl != null)
+            Padding(
+              key: const ValueKey('work-detail-magnet-wait-note'),
+              padding: const EdgeInsets.only(top: 1, bottom: 3),
+              child: Row(
+                children: [
+                  const SizedBox(
+                    width: 13,
+                    height: 13,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _magnetPlayProgress!.message,
+                      style: TextStyle(color: Neon.textDim, fontSize: 12),
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('work-detail-magnet-play-cancel-note'),
+                    onPressed: _cancelMagnetPlay,
+                    child: const Text('取消等待', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+            ),
+          if (_autoOfflineNote.isNotEmpty)
+            Padding(
+              key: const ValueKey('work-detail-auto-offline-note'),
+              padding: const EdgeInsets.only(top: 1, bottom: 3),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  _autoOfflineNote,
+                  style: TextStyle(
+                    color: _autoOfflineNoteGood
+                        ? const Color(0xFF55B16C)
+                        : Neon.textDim,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            ),
+          for (var i = 0; i < _magnets.length; i++)
+            InkWell(
+              key: ValueKey('work-detail-magnet-$i'),
+              onTap: _magnetBusyIndex == i
+                  ? null
+                  : () => unawaited(_onMagnetTap(i)),
+              onLongPress: () => unawaited(_copyMagnet(i)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 9),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _magnets[i].name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: Neon.text, fontSize: 13),
+                          ),
+                        ),
+                        if (_magnets[i].hd)
+                          Container(
+                            margin: const EdgeInsets.only(left: 8),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              border: Border.all(
+                                color: const Color(0xFF55B16C),
+                              ),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Text(
+                              '高清',
+                              style: TextStyle(
+                                color: Color(0xFF55B16C),
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        if (_magnets[i].cnsub)
+                          Container(
+                            margin: const EdgeInsets.only(left: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              border: Border.all(color: Neon.cyan),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              '字幕',
+                              style: TextStyle(color: Neon.cyan, fontSize: 11),
+                            ),
+                          ),
+                        if (_submittedMagnetRows.contains(i))
+                          Container(
+                            key: ValueKey('work-detail-magnet-submitted-$i'),
+                            margin: const EdgeInsets.only(left: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              border: Border.all(
+                                color: const Color(0xFF55B16C),
+                              ),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Text(
+                              '已提交',
+                              style: TextStyle(
+                                color: Color(0xFF55B16C),
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        if (_magnetBusyIndex == i)
+                          const Padding(
+                            padding: EdgeInsets.only(left: 8),
+                            child: SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          ),
+                        IconButton(
+                          key: ValueKey('work-detail-magnet-play-$i'),
+                          tooltip: '磁力播放',
+                          icon: Icon(
+                            Icons.play_circle_outline_rounded,
+                            size: 18,
+                            color: Neon.cyan,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 30,
+                            minHeight: 30,
+                          ),
+                          onPressed: _magnetPlayProgress != null
+                              ? null
+                              : () => unawaited(
+                                  _startMagnetPlay(
+                                    specificUrl: _magnets[i].url,
+                                  ),
+                                ),
+                        ),
+                        IconButton(
+                          key: ValueKey('work-detail-magnet-copy-$i'),
+                          icon: Icon(
+                            Icons.copy_outlined,
+                            size: 16,
+                            color: Neon.textDim,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 30,
+                            minHeight: 30,
+                          ),
+                          onPressed: () => unawaited(_copyMagnet(i)),
+                        ),
+                      ],
+                    ),
+                    if (_magnets[i].sizeLabel.isNotEmpty ||
+                        _magnets[i].dateLabel.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Row(
+                          children: [
+                            if (_magnets[i].sizeLabel.isNotEmpty)
+                              Text(
+                                _magnets[i].sizeLabel,
+                                style: TextStyle(
+                                  color: Neon.textDim,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            if (_magnets[i].dateLabel.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 10),
+                                child: Text(
+                                  _magnets[i].dateLabel,
+                                  style: TextStyle(
+                                    color: Neon.textDim,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 磁力（库内）区：本地库自带的磁力线路，与 JavDB「下载
+  /// 链接」区分开。每行带整部作品的网盘三态副标（解析器带
+  /// 查盘确认合成）；点按走 MagnetPlayWaiter 链点播，长按
+  /// 复制链接。等待帧与 JavDB 磁力共用 _magnetPlayProgress，
+  /// 在本区内实显。
+  Widget _dbMagnetsSection() {
+    final state = _dbMagnetState;
+    final stateColor = state == null
+        ? null
+        : switch (state) {
+            MagnetDriveState.drivePlayable => const Color(0xFF55B16C),
+            MagnetDriveState.offlineRunning => const Color(0xFFE8A33D),
+            MagnetDriveState.notDownloaded => const Color(0xFF9E9E9E),
+          };
+    return Container(
+      key: const ValueKey('work-detail-db-magnets'),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
+      decoration: actressNeonCardDecoration(radius: 12),
+      child: Column(
+        children: [
+          Padding(
+            padding: EdgeInsets.only(top: 2, bottom: 2),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '库里自带的磁力链接，点按走 115 网盘离线播放，长按复制链接',
+                style: TextStyle(color: Neon.textDim, fontSize: 12),
+              ),
+            ),
+          ),
+          if (_magnetPlayProgress != null)
+            Padding(
+              key: const ValueKey('work-detail-db-magnet-wait-note'),
+              padding: const EdgeInsets.only(top: 1, bottom: 3),
+              child: Row(
+                children: [
+                  const SizedBox(
+                    width: 13,
+                    height: 13,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _magnetPlayProgress!.message,
+                      style: TextStyle(color: Neon.textDim, fontSize: 12),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _cancelMagnetPlay,
+                    child: const Text('取消等待', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+            ),
+          for (var i = 0; i < _dbMagnets.length; i++)
+            InkWell(
+              key: ValueKey('work-detail-db-magnet-$i'),
+              onTap: _magnetPlayProgress != null
+                  ? null
+                  : () => unawaited(_startDbMagnetPlay(_dbMagnets[i])),
+              onLongPress: () => unawaited(_copyDbMagnet(_dbMagnets[i])),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 9),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.cloud_download_outlined,
+                          size: 16,
+                          color: Neon.textDim,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _dbMagnets[i],
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: Neon.text, fontSize: 12.5),
+                          ),
+                        ),
+                        // 显式复制钮（2026-11-28 验收线「点按复
+                        // 制」）：不用长按也能一眼看到能复制，
+                        // 与点行走 115 播放并存。
+                        IconButton(
+                          key: ValueKey('work-detail-db-magnet-copy-$i'),
+                          icon: Icon(
+                            Icons.copy_outlined,
+                            size: 16,
+                            color: Neon.textDim,
+                          ),
+                          tooltip: '复制磁力链接',
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 30,
+                            minHeight: 30,
+                          ),
+                          onPressed: () =>
+                              unawaited(_copyDbMagnet(_dbMagnets[i])),
+                        ),
+                        Icon(
+                          Icons.play_circle_outline_rounded,
+                          size: 18,
+                          color: Neon.cyan,
+                        ),
+                      ],
+                    ),
+                    if (state != null && stateColor != null)
+                      Padding(
+                        key: ValueKey('work-detail-db-magnet-state-$i'),
+                        padding: const EdgeInsets.only(top: 3, left: 24),
+                        child: Text(
+                          '115 · ${state.label}',
+                          style: TextStyle(color: stateColor, fontSize: 12),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _castRow() {
+    return SizedBox(
+      height: 122,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: _cast.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 10),
+        itemBuilder: (context, index) {
+          final person = _cast[index];
+          return InkWell(
+            key: ValueKey('work-detail-cast-${person.name}'),
+            onTap: () => widget.onActress?.call(person.name),
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              width: 84,
+              padding: const EdgeInsets.all(4),
+              decoration: actressNeonCardDecoration(radius: 10),
+              child: Column(
+                children: [
+                  Container(
+                    width: 76,
+                    height: 76,
+                    decoration: BoxDecoration(
+                      color: Neon.surfaceHigh,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: ActressAvatar(
+                      name: person.name,
+                      avatarUrl: person.avatar,
+                      sameCodeAvatarUrl:
+                          _sameCodeAvatars[actressNameKey(person.name)] ?? '',
+                      javdbClient: _javdb,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    person.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Neon.text,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _stillsRow() {
+    return SizedBox(
+      height: 104,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: _stills.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          return InkWell(
+            key: ValueKey('work-detail-still-$index'),
+            onTap: () => _openStills(index),
+            child: AspectRatio(
+              aspectRatio: 16 / 10,
+              child: Container(
+                decoration: actressNeonCardDecoration(radius: 8),
+                clipBehavior: Clip.antiAlias,
+                child: actressStillImage(_stills[index]),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _openStills(int index, {bool all = false}) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => all
+            ? _StillsAllPage(stills: _stills, code: _code)
+            : _StillsViewerPage(stills: _stills, initialIndex: index),
+      ),
+    );
+  }
+
+  Widget _worksRail(List<Map<String, dynamic>> rows, String prefix) {
+    return SizedBox(
+      height: 180,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: rows.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 10),
+        itemBuilder: (context, index) {
+          final row = rows[index];
+          final vodId = (row['vodId'] ?? '').toString();
+          final pic = (row['pic'] ?? '').toString();
+          return InkWell(
+            key: ValueKey('work-detail-$prefix-$vodId'),
+            onTap: vodId.isEmpty
+                ? null
+                : () => Navigator.of(context).push<void>(
+                    MaterialPageRoute(
+                      builder: (_) => ActressWorkDetailPage.local(
+                        vodId: vodId,
+                        fallback: widget.fallback,
+                        repository: widget.repository,
+                        onlineFetch: widget.onlineFetch,
+                        javdbClient: widget.javdbClient,
+                        stillCapturer: widget.stillCapturer,
+                        stillCache: widget.stillCache,
+                        probeFetch: widget.probeFetch,
+                        playerFactory: widget.playerFactory,
+                        playUrlPrep: widget.playUrlPrep,
+                        onActress: widget.onActress,
+                        onTag: widget.onTag,
+                        onSearchCode: widget.onSearchCode,
+                      ),
+                    ),
+                  ),
+            child: SizedBox(
+              width: 92,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 92,
+                    height: 122,
+                    decoration: actressNeonCardDecoration(radius: 8),
+                    clipBehavior: Clip.antiAlias,
+                    child: pic.isEmpty
+                        ? const SizedBox.shrink()
+                        : ActressNetImage(url: pic),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    (row['title'] ?? '').toString(),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: Neon.text, fontSize: 11.5),
+                  ),
+                  Text(
+                    vodId,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: Neon.textDim, fontSize: 10),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 剧照图渲染分流：网络图走 ActressNetImage（JavDB 图床自
+/// 动解密）；截帧落盘的本地帧以 file: 引用，走 Image.file。
+Widget actressStillImage(String ref, {BoxFit fit = BoxFit.cover}) {
+  if (ref.startsWith('file:')) {
+    return Image.file(
+      File(ref.substring(5)),
+      fit: fit,
+      errorBuilder: (context, error, stack) =>
+          const ColoredBox(color: Color(0xFF1B1426)),
+    );
+  }
+  return ActressNetImage(url: ref, fit: fit);
+}
+
+/// 剧照全览页：两列网格，点任意一张进全屏浏览。
+class _StillsAllPage extends StatelessWidget {
+  const _StillsAllPage({required this.stills, required this.code});
+
+  final List<String> stills;
+  final String code;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Neon.bg,
+      appBar: actressNeonAppBar(
+        title: Text(
+          '剧照 · ${stills.length}',
+          style: const TextStyle(fontSize: 16),
+        ),
+      ),
+      body: GridView.builder(
+        padding: const EdgeInsets.all(12),
+        itemCount: stills.length,
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 16 / 10,
+        ),
+        itemBuilder: (context, index) => InkWell(
+          onTap: () => Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) =>
+                  _StillsViewerPage(stills: stills, initialIndex: index),
+            ),
+          ),
+          child: Container(
+            decoration: actressNeonCardDecoration(radius: 8),
+            clipBehavior: Clip.antiAlias,
+            child: actressStillImage(stills[index]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 剧照全屏浏览：左右滑翻页，带页码。
+class _StillsViewerPage extends StatefulWidget {
+  const _StillsViewerPage({required this.stills, required this.initialIndex});
+
+  final List<String> stills;
+  final int initialIndex;
+
+  @override
+  State<_StillsViewerPage> createState() => _StillsViewerPageState();
+}
+
+class _StillsViewerPageState extends State<_StillsViewerPage> {
+  late final PageController _controller = PageController(
+    initialPage: widget.initialIndex,
+  );
+  late var _index = widget.initialIndex;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text(
+          '${_index + 1} / ${widget.stills.length}',
+          style: const TextStyle(fontSize: 15),
+        ),
+      ),
+      body: PageView.builder(
+        controller: _controller,
+        itemCount: widget.stills.length,
+        onPageChanged: (index) => setState(() => _index = index),
+        itemBuilder: (context, index) => InteractiveViewer(
+          child: Center(
+            child: actressStillImage(widget.stills[index], fit: BoxFit.contain),
+          ),
+        ),
+      ),
+    );
+  }
+}

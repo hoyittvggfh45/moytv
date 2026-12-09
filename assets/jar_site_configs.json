@@ -1,0 +1,850 @@
+{
+  "sites": [
+    {
+      "key": "youtube",
+      "name": "YouTube",
+      "api": "csp_YouTube",
+      "ext": "{\"proxy\":\"\"}"
+    },
+    {
+      "key": "ZakaMjv011",
+      "name": "🔞mjv011",
+      "api": "csp_ZakaMjv011Amns2",
+      "ext": ""
+    },
+    {
+      "key": "ZakaHl365",
+      "name": "🔞黑料不打烊",
+      "api": "csp_ZakaHl365Amns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaRoshy",
+      "name": "🔞Roshy┃日系无码",
+      "api": "csp_ZakaRoshyAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaHuangdou",
+      "name": "🔞黄豆短剧",
+      "api": "csp_ZakaHuangdouAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaSex8",
+      "name": "🔞sex8┃视频",
+      "api": "csp_ZakaSex8Amns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaHgdjV",
+      "name": "🔞黄果短剧┃视频",
+      "api": "csp_ZakaHgdjVAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaKm2",
+      "name": "🔞新快猫",
+      "api": "csp_ZakaKm2Amns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaCucumber",
+      "name": "🔞黄瓜视频",
+      "api": "csp_ZakaCucumberAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaMd",
+      "name": "🔞麻豆",
+      "api": "csp_ZakaMdAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaUtube",
+      "name": "🔞Utube",
+      "api": "csp_ZakaUtubeAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaXj",
+      "name": "🔞香蕉视频",
+      "api": "csp_ZakaXjAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaAv91",
+      "name": "🔞av91",
+      "api": "csp_ZakaAv91Amns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaLxs",
+      "name": "🔞撸先生",
+      "api": "csp_ZakaLxsAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaJavrate",
+      "name": "🛡️鉴黄师┃原生",
+      "api": "csp_ZakaJavrateAmns",
+      "ext": ""
+    },
+    {
+      "key": "javtiful",
+      "name": "🔞Javtiful┃JAV视频",
+      "api": "csp_ZakaJavtifulAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakaxszav",
+      "name": "🆕🔞XSZAV┃无码·中文字幕",
+      "api": "csp_ZakaXszavAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakav01",
+      "name": "🆕🔞AV01┃无码破解·多码率",
+      "api": "csp_ZakaAv01Amns",
+      "ext": ""
+    },
+    {
+      "key": "zakaaiye",
+      "name": "🆕🔞爱液视频┃官方App接口",
+      "api": "csp_ZakaAiyeAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakahysxs",
+      "name": "🆕🔞H有声小说┃AES解密直取",
+      "api": "csp_ZakaHysxsAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakapuapua",
+      "name": "🔞PUA独家爆料┃多域直取",
+      "api": "csp_ZakaPuapuaAmns",
+      "ext": ""
+    },
+    {
+      "key": "zaketxfans",
+      "name": "🆕🔞糖心Fans┃设备登录+AES协议",
+      "api": "csp_ZakaTxfansAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakajuyin",
+      "name": "🆕🔞巨婴云播┃静态站整页包壳",
+      "api": "csp_ZakaJuyinAmns",
+      "ext": ""
+    },
+    {
+      "key": "zaka99jj",
+      "name": "🆕🔞久久热┃KVS直取384P",
+      "api": "csp_Zaka99jjAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakadayday",
+      "name": "🆕🔞天天A片┃CF盾绕行上游",
+      "api": "csp_ZakaDaydayAmns",
+      "ext": ""
+    },
+    {
+      "key": "dsav",
+      "name": "🆕🔞DSAV影视┃加密网关直取",
+      "api": "csp_ZakaDsavAmns",
+      "ext": ""
+    },
+    {
+      "key": "kuaihuo",
+      "name": "🆕🔞快活影院┃静态站直取",
+      "api": "csp_ZakaKuaihuoAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakans",
+      "name": "🆕🔞ns视频┃签到破VIP看正片",
+      "api": "csp_ZakaNsAmns",
+      "ext": ""
+    },
+    {
+      "key": "jack20",
+      "name": "🆕🔞後宮電影院┃xvideos聚合",
+      "api": "csp_ZakaJack20Amns",
+      "ext": ""
+    },
+    {
+      "key": "coolinet",
+      "name": "🆕🔞酷愛成人網┃WP全站直取",
+      "api": "csp_ZakaCoolAmns",
+      "ext": ""
+    },
+    {
+      "key": "gqck",
+      "name": "🆕🔞高清仓库┃免登直取",
+      "api": "csp_ZakaGqckAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakajavpk",
+      "name": "🔞JAVPK┃磁力自动离线",
+      "api": "csp_ZakaJavpkAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaPektino",
+      "name": "🐦 推特涩涩┃PeKtino",
+      "api": "csp_ZakaPektinoAmns",
+      "ext": ""
+    },
+    {
+      "key": "wuyetv",
+      "name": "🕛 午夜TV┃百万精选",
+      "api": "csp_ZakaWyAmns",
+      "ext": ""
+    },
+    {
+      "key": "bhbox",
+      "name": "📦 笔盒┃海量精选",
+      "api": "csp_ZakaBhAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakaqmdj",
+      "name": "🔞七猫短剧┃VIP破解",
+      "api": "csp_ZakaQmdjAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaHxc",
+      "name": "🔞含羞草┃VIP破解",
+      "api": "csp_ZakaHxcAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaUu",
+      "name": "🔞Uu视频┃多线路",
+      "api": "csp_ZakaUuAmns",
+      "ext": ""
+    },
+    {
+      "key": "zaka520av",
+      "name": "🔞520AV影城",
+      "api": "csp_Zaka520avAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaHjw",
+      "name": "🔞海角网┃hj2",
+      "api": "csp_ZakaHjwAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaHj1",
+      "name": "🔞海角社区┃hj1",
+      "api": "csp_ZakaHj1Amns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaJav380",
+      "name": "🆕🔞JAV380┃無碼",
+      "api": "csp_ZakaJav380Amns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaJavher",
+      "name": "🆕🔞JavHer┃JAV庫",
+      "api": "csp_ZakaJavherAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakaaoxx69",
+      "name": "🔞AOXX69┃亞洲綜合",
+      "api": "csp_ZakaAoxx69Amns",
+      "ext": ""
+    },
+    {
+      "key": "zakajavmap",
+      "name": "🔞JAVMAP┃日本AV大全",
+      "api": "csp_ZakaJavmapAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakapigav",
+      "name": "🔞PIGAV┃朱古力",
+      "api": "csp_ZakaPigavAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakasihucdn",
+      "name": "🔞四虎┃免盾CDN",
+      "api": "csp_ZakaSihuCdnAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakasihu",
+      "name": "🔞四虎┃4hu",
+      "api": "csp_ZakaSihuAmns",
+      "ext": ""
+    },
+    {
+      "key": "av18avmcg",
+      "name": "🆕🔞18AV主站┃本地代理",
+      "api": "csp_Zaka18avMcgAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakaxx9",
+      "name": "🆕🔞XX9┃金币站",
+      "api": "csp_ZakaXx9Amns",
+      "ext": ""
+    },
+    {
+      "key": "Zaka69vj",
+      "name": "🆕🔞69VJ┃xvideos片库",
+      "api": "csp_Zaka69vjAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaAvbebe",
+      "name": "🆕🔞Avbebe┃H動畫里番",
+      "api": "csp_ZakaAvbebeAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaAvcnn",
+      "name": "🆕🔞AVCNN┃番号女优",
+      "api": "csp_ZakaAvcnnAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaAvple",
+      "name": "🆕🔞AVPle┃免盾直取",
+      "api": "csp_ZakaAvpleAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaJavwine",
+      "name": "🆕🔞JAV.WINE┃日系高清",
+      "api": "csp_ZakaJavwineAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaNjav",
+      "name": "🆕🔞nJAV┃中字无码",
+      "api": "csp_ZakaNjavAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaJavhd",
+      "name": "🆕🔞JavHD中文字幕┃日本管",
+      "api": "csp_ZakaJavhdAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaBaoyu",
+      "name": "🆕🔞鲍鱼盒子┃App直连",
+      "api": "csp_ZakaBaoyuAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaQysq",
+      "name": "🆕🔞妻友社区┃阅妹阁模块",
+      "api": "csp_ZakaQysqAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaHgdj",
+      "name": "🔞黄果短剧┃AI成人短剧",
+      "api": "csp_ZakaHgdjAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaHgdjApp",
+      "name": "🆕🔞黄果短剧App┃App网关",
+      "api": "csp_ZakaHgdjAppAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakafq",
+      "name": "🔞番茄视频┃免登入直取",
+      "api": "csp_ZakaFqAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakawnzs",
+      "name": "🔞WNZS┃网络杀手",
+      "api": "csp_ZakaWnzsAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaXme",
+      "name": "🔞樱桃破解┃站群直连",
+      "api": "csp_ZakaXmeAmns",
+      "ext": "{\"channelCode\":\"5051\"}"
+    },
+    {
+      "key": "zakatudou",
+      "name": "🔞土豆视频┃原生",
+      "api": "csp_ZakaTudouAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakaxjh5",
+      "name": "🍌香蕉视频H5┃免登入",
+      "api": "csp_ZakaXjH5Amns",
+      "ext": ""
+    },
+    {
+      "key": "zakaykf",
+      "name": "🔞快播至臻版┃下载页直取",
+      "api": "csp_ZakaYkfAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakaxj",
+      "name": "🍌香蕉视频┃免登入直取",
+      "api": "csp_ZakaXjAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakakfz",
+      "name": "🔞K站┃密钥直取",
+      "api": "csp_ZakaKfzAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaJavRank",
+      "name": "🏆JAV排行榜┃1769部战力榜",
+      "api": "csp_ZakaJavRankAmns",
+      "ext": "{\"site\":\"https://javrank849.ystv.top\",\"miss\":\"https://missav.ws286.ystv.top\"}"
+    },
+    {
+      "key": "ZakaHddj",
+      "name": "🔞黄豆短剧┃AI短剧+漫剧",
+      "api": "csp_ZakaHddjAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaCrdj",
+      "name": "🔞91成人短剧┃全站",
+      "api": "csp_ZakaCrdjAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaJm",
+      "name": "🔞JAV目錄┃免登录直取",
+      "api": "csp_ZakaJmAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaCn",
+      "name": "🔞中文秘密资源┃国产+有码",
+      "api": "csp_ZakaCnAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaBnzb",
+      "name": "🔞百年直播┃129平台",
+      "api": "csp_ZakaBnzbAmns",
+      "ext": "{\"host\":\"http://api.vipmisss.com:81/xcdsw\"}"
+    },
+    {
+      "key": "ZakaGetav",
+      "name": "👑帝皇影视┃4.5万部",
+      "api": "csp_ZakaGetavAmns",
+      "ext": "{\"host\":\"https://getav.me\",\"static\":\"https://static.worldstatic.com\",\"brand\":\"👑帝皇影视\",\"tg\":\"https://t.me/+3t5XRPPo9mlkZDRl\"}"
+    },
+    {
+      "key": "Zaka69ck",
+      "name": "👑帝皇影视┃黄色仓库",
+      "api": "csp_Zaka69ckAmns",
+      "ext": "{\"brand\":\"👑帝皇影视\",\"tg\":\"https://t.me/+3t5XRPPo9mlkZDRl\"}"
+    },
+    {
+      "key": "ZakaHsck",
+      "name": "👑帝皇影视┃黄色仓库②",
+      "api": "csp_ZakaHsckAmns",
+      "ext": "{\"brand\":\"👑帝皇影视\",\"tg\":\"https://t.me/+3t5XRPPo9mlkZDRl\"}"
+    },
+    {
+      "key": "ZakaSe8",
+      "name": "🖼八色套图┃1.4万套",
+      "api": "csp_ZakaSe8Amns",
+      "ext": "{\"host\":\"https://8se.me\",\"cdn\":\"https://img.xchina.io\",\"brand\":\"🖼 八色套图\",\"relays\":\"https://tv506.ystv.top\"}"
+    },
+    {
+      "key": "ZakaAdult",
+      "name": "📁成人资源中心",
+      "api": "csp_ZakaAdultResAmns",
+      "ext": "{\"base\":\"https://tv506.ystv.top\",\"miss\":\"https://missav.ws286.ystv.top\"}"
+    },
+    {
+      "key": "Zaka123av",
+      "name": "🎬123AV┃原生",
+      "api": "csp_Zaka123avAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaDsd",
+      "name": "🎬懂色帝┃原生",
+      "api": "csp_ZakaDsdAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaWhos",
+      "name": "🔍whos识图┃原生",
+      "api": "csp_ZakaWhosAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaLissav",
+      "name": "🔞麻豆视频┃LissAV",
+      "api": "csp_ZakaLissavAmns",
+      "ext": "{\"section\":\"asian\"}"
+    },
+    {
+      "key": "ZakaLissavCn",
+      "name": "🔞麻豆视频┃国产区",
+      "api": "csp_ZakaLissavAmns",
+      "ext": "{\"section\":\"domestic\"}"
+    },
+    {
+      "key": "ZakaJable",
+      "name": "🔞Jable┃JAD免代理",
+      "api": "csp_ZakaJableAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaXhamster",
+      "name": "🔞xHamster┃XH免代理",
+      "api": "csp_ZakaXhamsterAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaRou",
+      "name": "🔞肉视频┃ROU免代理",
+      "api": "csp_ZakaRouAmns",
+      "ext": ""
+    },
+    {
+      "key": "Zaka321av",
+      "name": "🔞321AV┃中文字幕",
+      "api": "csp_Zaka321avAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaPb",
+      "name": "🔞好色TV┃PB免代理",
+      "api": "csp_ZakaPbAmns",
+      "ext": ""
+    },
+    {
+      "key": "rouav",
+      "name": "🔞rouAV┃PB免代理",
+      "api": "csp_ZakaRouavAmns",
+      "ext": ""
+    },
+    {
+      "key": "av18av",
+      "name": "🔞18AV┃本地代理",
+      "api": "csp_Zaka18avAmns",
+      "ext": ""
+    },
+    {
+      "key": "dage",
+      "name": "🔞大哥视频┃清单转写",
+      "api": "csp_ZakaDageAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaSupjav",
+      "name": "🔞SupJav┃中继免盾",
+      "api": "csp_ZakaSupjavAmns",
+      "ext": "{\"relay\":\"https://py.fzcrym.link:1314\"}"
+    },
+    {
+      "key": "ZakaPornhub",
+      "name": "🔞Pornhub┃免代理",
+      "api": "csp_ZakaPornhubAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaRohu",
+      "name": "🔞YouTube成人版┃wyll",
+      "api": "csp_ZakaRohuAmns",
+      "ext": ""
+    },
+    {
+      "key": "sporn",
+      "name": "🔞SuperPorn┃欧美免代理",
+      "api": "csp_ZakaKvsAmns",
+      "ext": "{\"site\":\"sporn\"}"
+    },
+    {
+      "key": "yporn",
+      "name": "🔞YESPORN┃欧美免代理",
+      "api": "csp_ZakaKvsAmns",
+      "ext": "{\"site\":\"yporn\"}"
+    },
+    {
+      "key": "okxxx",
+      "name": "🔞OKXXX┃欧美免代理",
+      "api": "csp_ZakaKvsAmns",
+      "ext": "{\"site\":\"okxxx\"}"
+    },
+    {
+      "key": "591av",
+      "name": "🔞591AV┃亚洲素人",
+      "api": "csp_ZakaKvsAmns",
+      "ext": "{\"site\":\"591av\"}"
+    },
+    {
+      "key": "avjoy",
+      "name": "🔞AVJOY┃欧美免代理",
+      "api": "csp_ZakaAvjoyAmns",
+      "ext": ""
+    },
+    {
+      "key": "hanime",
+      "name": "🔞Hanime1┃里番H动漫",
+      "api": "csp_ZakaHmAmns",
+      "ext": ""
+    },
+    {
+      "key": "xvideo",
+      "name": "🔞XVIDEOS┃欧美免代理",
+      "api": "csp_ZakaXvAmns",
+      "ext": ""
+    },
+    {
+      "key": "ptt01",
+      "name": "🔞PTT01┃三级稀缺",
+      "api": "csp_ZakaPttAmns",
+      "ext": ""
+    },
+    {
+      "key": "cporn",
+      "name": "🔞CartoonPorno┃欧美卡通",
+      "api": "csp_ZakaKvsAmns",
+      "ext": "{\"site\":\"cporn\"}"
+    },
+    {
+      "key": "xanimu",
+      "name": "🔞Xanimu┃里番动漫",
+      "api": "csp_ZakaXanimuAmns",
+      "ext": ""
+    },
+    {
+      "key": "xx01",
+      "name": "🔞XX01┃无码流出",
+      "api": "csp_ZakaXx01Amns",
+      "ext": ""
+    },
+    {
+      "key": "netflav",
+      "name": "🔞Netflav┃帝皇影视",
+      "api": "csp_ZakaNetflavAmns",
+      "ext": ""
+    },
+    {
+      "key": "goodav",
+      "name": "🔞正妹AV┃原生",
+      "api": "csp_ZakaGoodavAmns",
+      "ext": ""
+    },
+    {
+      "key": "av6k",
+      "name": "🔞AV6K┃原生",
+      "api": "csp_ZakaAv6kAmns",
+      "ext": ""
+    },
+    {
+      "key": "jav",
+      "name": "🔞J-AV┃原生",
+      "api": "csp_ZakaJavAmns",
+      "ext": ""
+    },
+    {
+      "key": "jav777",
+      "name": "🔞JAV777┃原生",
+      "api": "csp_ZakaJav777Amns",
+      "ext": ""
+    },
+    {
+      "key": "airav",
+      "name": "🔞AirAV┃原生",
+      "api": "csp_ZakaAiravAmns",
+      "ext": "{\"relay\":\"https://py.fzcrym.link:1314\"}"
+    },
+    {
+      "key": "go2av",
+      "name": "🔞GO2AV┃帝皇影视",
+      "api": "csp_ZakaGo2avAmns",
+      "ext": ""
+    },
+    {
+      "key": "mmtv7",
+      "name": "🔞7MMTV┃帝皇影视",
+      "api": "csp_Zaka7mmAmns",
+      "ext": ""
+    },
+    {
+      "key": "zggjav",
+      "name": "🔞GGJAV┃帝皇影视",
+      "api": "csp_ZakaGgjavAmns",
+      "ext": ""
+    },
+    {
+      "key": "avbigplat",
+      "name": "🔞AV大平台┃蝴蝶",
+      "api": "csp_Zaka9SexAmns",
+      "ext": ""
+    },
+    {
+      "key": "xhy11",
+      "name": "🔞小黄鸭┃xhy11",
+      "api": "csp_ZakaXhyAmns",
+      "ext": "{\"host\":\"https://www.xhy11.cc\",\"brand\":\"👑帝皇影视\",\"tg\":\"https://t.me/+3t5XRPPo9mlkZDRl\"}"
+    },
+    {
+      "key": "pj5ti",
+      "name": "🔞蜜桃社┃pj5ti",
+      "api": "csp_ZakaPj5tiAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaTg",
+      "name": "📡TG频道┃100个",
+      "api": "csp_ZakaTgAllAmns",
+      "ext": "{\"mirror\":\"https://tg.i-c-a.su\",\"size\":20,\"hotName\":\"🔥全部频道\",\"photoName\":\"🖼 图片\",\"photoInList\":false,\"groupByTitle\":true,\"minGroup\":2,\"homeChannels\":3,\"aggBatch\":6,\"searchBatch\":6,\"scanPages\":3,\"budgetMs\":16000,\"channels\":[{\"name\":\"时光网🔞女主播的另一面\",\"user\":\"hbzh66\"},{\"name\":\"日本精品av|中文字幕|Jav\",\"user\":\"jav_all\"},{\"name\":\"日本AV中文学习资料\",\"user\":\"rbav00\"},{\"name\":\"推特精选\",\"user\":\"bbbjhbgq\"},{\"name\":\"绝美反差学生少妇\",\"user\":\"JMFCXMG\"},{\"name\":\"JAV中字\",\"user\":\"onlyjavzh\"},{\"name\":\"无码FC2｜优质精选｜高画质｜磁力链接｜115·迅雷·PikPak\",\"user\":\"NEWFC2\"},{\"name\":\"日本 AV 一本道\",\"user\":\"AVkanpian01\"},{\"name\":\"母子乱伦|伦理|妈妈\",\"user\":\"muziLL01\"},{\"name\":\"🎥日本AV| JAV |中文字幕|番号资源库\",\"user\":\"porncloud004\"},{\"name\":\"ai短剧 黄果短剧\",\"user\":\"AiHg1\"},{\"name\":\"日本 AV💋 无码 高清\",\"user\":\"AVGQWM8\"},{\"name\":\"AV番号精选-种子磁链下载\",\"user\":\"javbest\"},{\"name\":\"AV日报-无码|步兵|种子|磁链|下载|高清|日本\",\"user\":\"avpush2\"},{\"name\":\"AV日报-种子|磁链|下载链接|日本|有码|无码|骑兵|步兵\",\"user\":\"javday\"},{\"name\":\"日本AV|母子乱伦|巨乳调教💯\",\"user\":\"JableTVB\"},{\"name\":\"那些极品姐姐\",\"user\":\"zfjp1024\"},{\"name\":\"磁力链接精选福利集\",\"user\":\"cili8888\"},{\"name\":\"推特反差淫妻\",\"user\":\"tuite905\"},{\"name\":\"推特X极品姐姐\",\"user\":\"tgtgxiuren\"},{\"name\":\"推特X日本素人\",\"user\":\"xunhuanzyk\"},{\"name\":\"🎥 色情云|日本AV| JAV |中文字幕|番号资源库\",\"user\":\"av8plus\"},{\"name\":\"AV｜有码AV｜无码AV\",\"user\":\"youwu1av\"},{\"name\":\"酒店 监控 直播 偷窥 大学城\",\"user\":\"xianfeng192\"},{\"name\":\"AI成人短剧 免费看\",\"user\":\"ASC2256\"},{\"name\":\"糖心丨麻豆丨swag丨国产AV\",\"user\":\"haijiao133\"},{\"name\":\"抖音网红丨色料吃瓜\",\"user\":\"seliao212\"},{\"name\":\"鉴黄小镇\",\"user\":\"jianhuangxxiaoz\"},{\"name\":\"网红主播直播\",\"user\":\"hg678678\"},{\"name\":\"网红 肛交 直播 泄密\",\"user\":\"knapianzhibo\"},{\"name\":\"🇭🇰男人唔咸濕AV專線\",\"user\":\"mic6388av\"},{\"name\":\"推特onlyfans网红福利姬\",\"user\":\"FLJMRGX\"},{\"name\":\"糖心丨AV小站\",\"user\":\"flapxz3\"},{\"name\":\"AV无码原片-日本\",\"user\":\"avwmjav\"},{\"name\":\"推特| onlyfans | 糖心 | 各大传媒 综合福利群\",\"user\":\"tuite_onlyfans_vlog\"},{\"name\":\"AV精选|AI短剧|中文字幕|无码|破解|国产|直播|欧美\",\"user\":\"avjx_zongbu\"},{\"name\":\"淫妻反差俱乐部\",\"user\":\"lspjsn\"},{\"name\":\"Cos涩涩大杂烩\",\"user\":\"CosSSDZH\"},{\"name\":\"电影先锋\",\"user\":\"dyxfvip\"},{\"name\":\"短剧在线看(短剧频道）\",\"user\":\"DuanJuPD\"},{\"name\":\"推特|fansone|福利分享\",\"user\":\"JMsfJZY\"},{\"name\":\"ai短剧 成人漫改\",\"user\":\"ai6944\"},{\"name\":\"每日大赛|美女|少妇\",\"user\":\"ZWmeiriDS\"},{\"name\":\"AI成人短剧/黄果短剧/黄豆魔改短剧\",\"user\":\"craimgd\"},{\"name\":\"AV收藏|优质精选|无码破解|中文字幕|番号磁力大全\",\"user\":\"AV688\"},{\"name\":\"AI成人短剧（黄果短剧最全版）\",\"user\":\"snwohu\"},{\"name\":\"日本AV丨破解无码丨巨乳颜值\",\"user\":\"wumingzhidao123\"},{\"name\":\"收藏AV\",\"user\":\"shoucangav\"},{\"name\":\"银河舰のai成人短剧制作\",\"user\":\"huangmangaix\"},{\"name\":\"AI短剧⭕️真人擦边短剧\",\"user\":\"mugouyinqiesf1245\"},{\"name\":\"推特of国产丝袜足交\",\"user\":\"laochenzukong\"},{\"name\":\"日本AV\",\"user\":\"tbheji\"},{\"name\":\"AV/番号/无码/高清💿\",\"user\":\"AV_cao\"},{\"name\":\"中文字幕 | 日本AV即是正义！\",\"user\":\"cosfulimax\"},{\"name\":\"绿帽精选🅥少妇人妻\",\"user\":\"s4tv5Wm2ACBw\"},{\"name\":\"反差女神博物馆\",\"user\":\"nsbwg29999\"},{\"name\":\"海角社区母子强奸乱伦俱乐部\",\"user\":\"chengdudiyi8\"},{\"name\":\"涩涩之家｜推特｜网红｜福利\",\"user\":\"Lovese1\"},{\"name\":\"国产成人短剧🔞Ai精选\",\"user\":\"sese0002\"},{\"name\":\"尤物私密档案の收藏研究所\",\"user\":\"kzwbx8\"},{\"name\":\"甜心俱乐部の私密收藏基地\",\"user\":\"kbxzs8\"},{\"name\":\"人妻|素人|少妇\",\"user\":\"SURENrenqi01\"},{\"name\":\"PIKPAK成人磁力资源大全\",\"user\":\"pikpaklove\"},{\"name\":\"经典电影|影视天地|影视精选\",\"user\":\"ahmufa18\"},{\"name\":\"反差白虎母狗少妇合集\",\"user\":\"fcii91\"},{\"name\":\"电影天堂|电影视界|超清影视\",\"user\":\"TG1178\"},{\"name\":\"日本AV｜中文字幕｜无码高清\",\"user\":\"misscctav\"},{\"name\":\"飞鸟社备用\",\"user\":\"seqingtvb\"},{\"name\":\"黄果漫剧\",\"user\":\"hgmanju\"},{\"name\":\"日本AV无码🎀fc2素人高清🎀字母圈暗网\",\"user\":\"wmav91\"},{\"name\":\"甄选AI | AI成人短剧 |黄果短剧\",\"user\":\"link_ces\"},{\"name\":\"国产AV｜优质精选｜@AV114514\",\"user\":\"AV114514\"},{\"name\":\"涩涩窝窝\",\"user\":\"diiejl\"},{\"name\":\"BiBi色区🔞丨自拍丨熟女丨国产\",\"user\":\"bisequcom\"},{\"name\":\"极品-互联网珍藏\",\"user\":\"yujiezy\"},{\"name\":\"全网精选资源🔞\",\"user\":\"xianyu44\"},{\"name\":\"海角社区|偷情乱伦精选\",\"user\":\"haijiaojingxuan\"},{\"name\":\"人妻少妇绿帽\",\"user\":\"PornhubSexCN\"},{\"name\":\"🔞反差|吃瓜|探花|直播|偷拍|口交🥵\",\"user\":\"yesluvip\"},{\"name\":\"熟女人妻少妇\",\"user\":\"HTPorn13\"},{\"name\":\"电视剧频道\",\"user\":\"dsju123\"},{\"name\":\"擦边短剧\",\"user\":\"cabianduanjuheji\"},{\"name\":\"御姐女神\",\"user\":\"yjns52\"},{\"name\":\"肉棒/母狗/女友/小妹🧿\",\"user\":\"qweasd886688\"},{\"name\":\"白虎 美乳 大秀 国产\",\"user\":\"edxrfcvgt666\"},{\"name\":\"AI成人短剧 红果短剧 反差\",\"user\":\"tmfcjjy\"},{\"name\":\"国产精品『网红 嫩妹 情侣』\",\"user\":\"Hhd728299\"},{\"name\":\"口爆🫦颜射\",\"user\":\"juru95\"},{\"name\":\"监控公寓 大学城直播\",\"user\":\"sdohsdposn_985\"},{\"name\":\"丝袜足交\",\"user\":\"swzj8\"},{\"name\":\"日本AV高清无码（中文字幕）\",\"user\":\"wmAV98\"},{\"name\":\"日本AV|中文字幕|女优资源库\",\"user\":\"xiaoeizzz\"},{\"name\":\"反差少女（母狗泄密）\",\"user\":\"afxvf364\"},{\"name\":\"反差约炮海角吃瓜\",\"user\":\"maozi9294\"},{\"name\":\"真实乱伦日本AV母亲妈妈近亲\",\"user\":\"meimeisea\"},{\"name\":\"日本无码破解AV精选\",\"user\":\"RBJX668\"},{\"name\":\"🥑牛油果·优质甄选\",\"user\":\"nygsp200\"},{\"name\":\"热门4K高清电影大全\",\"user\":\"rmskgq\"},{\"name\":\"欧美剧情中文网/AV字幕精选\",\"user\":\"Japanfc22\"},{\"name\":\"太古体育冠名/三级电影精品复古世家/TG/电子/真人/捕鱼\",\"user\":\"SJAV66\"}]}"
+    },
+    {
+      "key": "ZakaTgPianku",
+      "name": "tg片库",
+      "api": "csp_ZakaTgAllAmns",
+      "ext": "{\"mirror\":\"https://tg.i-c-a.su\",\"size\":20,\"hotName\":\"🔥全部频道\",\"photoName\":\"🖼 图片\",\"photoInList\":false,\"groupByTitle\":true,\"minGroup\":2,\"homeChannels\":3,\"aggBatch\":6,\"searchBatch\":6,\"scanPages\":3,\"budgetMs\":16000,\"channels\":[{\"name\":\"超清AV\",\"user\":\"cctv_av\"},{\"name\":\"那些极品姐姐\",\"user\":\"zfjp1024\"},{\"name\":\"麻豆 girl\",\"user\":\"madougirl\"},{\"name\":\"黄果漫剧\",\"user\":\"hgmanju\"},{\"name\":\"海角 AV\",\"user\":\"hjgc0\"},{\"name\":\"无码 91\",\"user\":\"wmav91\"},{\"name\":\"收藏 AV\",\"user\":\"shoucangav\"},{\"name\":\"精选网红御姐美女免费视频！\",\"user\":\"wwhjieym\"},{\"name\":\"日本精品av|中文字幕|Jav\",\"user\":\"jav_all\"},{\"name\":\"JAV中字\",\"user\":\"onlyjavzh\"},{\"name\":\"夫妻社绿帽换妻\",\"user\":\"lvmaodjw\"},{\"name\":\"海角少妇御姐少女\",\"user\":\"hing475\"},{\"name\":\"日本AV|母子乱伦|巨乳调教💯\",\"user\":\"JableTVB\"},{\"name\":\"推特X日本素人\",\"user\":\"xunhuanzyk\"},{\"name\":\"日本 AV💋 无码 高清\",\"user\":\"AVGQWM8\"},{\"name\":\"时光网🔞女主播的另一面\",\"user\":\"hbzh66\"},{\"name\":\"无码FC2｜优质精选｜高画质｜磁力链接｜115·迅雷·PikPak\",\"user\":\"NEWFC2\"},{\"name\":\"ai短剧 黄果短剧\",\"user\":\"AiHg1\"},{\"name\":\"反差女神博物馆\",\"user\":\"nsbwg29999\"},{\"name\":\"AV番号精选-种子磁链下载\",\"user\":\"javbest\"},{\"name\":\"AV日报-无码|步兵|种子|磁链|下载|高清|日本\",\"user\":\"avpush2\"},{\"name\":\"AI成人短剧/黄果短剧/黄豆魔改短剧\",\"user\":\"craimgd\"},{\"name\":\"推特精选\",\"user\":\"bbbjhbgq\"},{\"name\":\"推特X极品姐姐\",\"user\":\"tgtgxiuren\"},{\"name\":\"磁力链接精选福利集\",\"user\":\"cili8888\"},{\"name\":\"抖音网红丨色料吃瓜\",\"user\":\"seliao212\"},{\"name\":\"糖心丨麻豆丨swag丨国产AV\",\"user\":\"haijiao133\"},{\"name\":\"鉴黄小镇\",\"user\":\"jianhuangxxiaoz\"},{\"name\":\"网红主播直播\",\"user\":\"hg678678\"},{\"name\":\"淫妻反差俱乐部\",\"user\":\"lspjsn\"},{\"name\":\"🎥日本AV| JAV |中文字幕|番号资源库\",\"user\":\"porncloud004\"},{\"name\":\"🎥 色情云|日本AV| JAV |中文字幕|番号资源库\",\"user\":\"av8plus\"},{\"name\":\"日本 AV 一本道\",\"user\":\"AVkanpian01\"},{\"name\":\"母子乱伦|伦理|妈妈\",\"user\":\"muziLL01\"},{\"name\":\"绿帽精选🅥少妇人妻\",\"user\":\"s4tv5Wm2ACBw\"},{\"name\":\"AV｜有码AV｜无码AV\",\"user\":\"youwu1av\"},{\"name\":\"🅰️明星短剧|Ai短剧社🅰️\",\"user\":\"duanjvshev1\"},{\"name\":\"甄选AI | AI成人短剧 |黄果短剧\",\"user\":\"link_ces\"},{\"name\":\"酒店 监控 直播 偷窥 大学城\",\"user\":\"xianfeng192\"},{\"name\":\"网红 肛交 直播 泄密\",\"user\":\"knapianzhibo\"},{\"name\":\"AI短剧丨成人AI丨成人短剧\",\"user\":\"aivovvo\"},{\"name\":\"AI成人短剧 免费看 【黄果短剧】\",\"user\":\"ASC2256\"},{\"name\":\"糖心丨AV小站\",\"user\":\"flapxz3\"},{\"name\":\"短剧在线看(短剧频道）\",\"user\":\"DuanJuPD\"},{\"name\":\"绝美反差学生少妇\",\"user\":\"JMFCXMG\"},{\"name\":\"AV无码原片-日本\",\"user\":\"avwmjav\"},{\"name\":\"推特| onlyfans | 糖心 | 各大传媒 综合福利群\",\"user\":\"tuite_onlyfans_vlog\"},{\"name\":\"猪猪侠 GG Bond\",\"user\":\"zhuzhuxia999666\"},{\"name\":\"AV收藏|优质精选|无码破解|中文字幕|番号磁力大全\",\"user\":\"AV688\"},{\"name\":\"电影先锋\",\"user\":\"dyxfvip\"},{\"name\":\"飞鸟社备用\",\"user\":\"seqingtvb\"},{\"name\":\"🇭🇰男人唔咸濕AV專線\",\"user\":\"mic6388av\"},{\"name\":\"ai短剧 成人漫改\",\"user\":\"ai6944\"},{\"name\":\"AV精选|AI短剧|中文字幕|无码|破解|国产|直播|欧美\",\"user\":\"avjx_zongbu\"},{\"name\":\"日本AV\",\"user\":\"tbheji\"},{\"name\":\"推特of国产丝袜足交\",\"user\":\"laochenzukong\"},{\"name\":\"银河舰のai成人短剧制作\",\"user\":\"huangmangaix\"},{\"name\":\"推特onlyfans网红福利姬\",\"user\":\"FLJMRGX\"},{\"name\":\"推特|fansone|福利分享\",\"user\":\"JMsfJZY\"},{\"name\":\"日本AV丨破解无码丨巨乳颜值\",\"user\":\"wumingzhidao123\"},{\"name\":\"AI成人短剧（黄果短剧最全版）\",\"user\":\"snwohu\"},{\"name\":\"国产成人短剧🔞Ai精选\",\"user\":\"sese0002\"},{\"name\":\"中文字幕 | 日本AV即是正义！\",\"user\":\"cosfulimax\"},{\"name\":\"AV/番号/无码/高清💿\",\"user\":\"AV_cao\"},{\"name\":\"AI短剧⭕️真人擦边短剧\",\"user\":\"mugouyinqiesf1245\"},{\"name\":\"海角社区母子强奸乱伦俱乐部\",\"user\":\"chengdudiyi8\"},{\"name\":\"涩涩之家｜推特｜网红｜福利\",\"user\":\"Lovese1\"},{\"name\":\"尤物私密档案の收藏研究所\",\"user\":\"kzwbx8\"},{\"name\":\"日本精选无码优质av资源分享\",\"user\":\"rbjx336\"},{\"name\":\"甜心俱乐部の私密收藏基地\",\"user\":\"kbxzs8\"},{\"name\":\"反差白虎母狗少妇合集\",\"user\":\"fcii91\"},{\"name\":\"人妻|素人|少妇\",\"user\":\"SURENrenqi01\"},{\"name\":\"PIKPAK成人磁力资源大全\",\"user\":\"pikpaklove\"},{\"name\":\"日本AV中文学习资料\",\"user\":\"rbav00\"},{\"name\":\"Cos涩涩大杂烩\",\"user\":\"CosSSDZH\"},{\"name\":\"推特反差淫妻\",\"user\":\"tuite905\"},{\"name\":\"日本AV｜中文字幕｜无码高清\",\"user\":\"misscctav\"},{\"name\":\"国产AV｜优质精选｜@AV114514\",\"user\":\"AV114514\"},{\"name\":\"每日大赛|中文福利\",\"user\":\"ZWmeiriDS\"},{\"name\":\"电影天堂|电影视界|超清影视\",\"user\":\"TG1178\"},{\"name\":\"经典电影|影视天地|影视精选\",\"user\":\"ahmufa18\"},{\"name\":\"涩涩窝窝\",\"user\":\"diiejl\"},{\"name\":\"BiBi色区🔞丨自拍丨熟女丨国产\",\"user\":\"bisequcom\"},{\"name\":\"极品-互联网珍藏\",\"user\":\"yujiezy\"},{\"name\":\"全网精选资源🔞\",\"user\":\"xianyu44\"},{\"name\":\"老司机电视剧-归档\",\"user\":\"LSJTV1\"},{\"name\":\"海角社区|偷情乱伦精选\",\"user\":\"haijiaojingxuan\"},{\"name\":\"人妻少妇绿帽\",\"user\":\"PornhubSexCN\"},{\"name\":\"🔞反差|吃瓜|探花|直播|偷拍|口交🥵\",\"user\":\"yesluvip\"},{\"name\":\"熟女人妻少妇\",\"user\":\"HTPorn13\"},{\"name\":\"电视剧频道\",\"user\":\"dsju123\"},{\"name\":\"擦边短剧\",\"user\":\"cabianduanjuheji\"},{\"name\":\"御姐女神\",\"user\":\"yjns52\"},{\"name\":\"肉棒/母狗/女友/小妹🧿\",\"user\":\"qweasd886688\"},{\"name\":\"白虎 美乳 大秀 国产\",\"user\":\"edxrfcvgt666\"},{\"name\":\"AI成人短剧 红果短剧 反差\",\"user\":\"tmfcjjy\"},{\"name\":\"国产精品『网红 嫩妹 情侣』\",\"user\":\"Hhd728299\"},{\"name\":\"口爆🫦颜射\",\"user\":\"juru95\"},{\"name\":\"监控公寓 大学城直播\",\"user\":\"sdohsdposn_985\"},{\"name\":\"丝袜足交\",\"user\":\"swzj8\"},{\"name\":\"日本AV高清无码（中文字幕）\",\"user\":\"wmAV98\"},{\"name\":\"日本AV|中文字幕|女优资源库\",\"user\":\"xiaoeizzz\"},{\"name\":\"反差少女（母狗泄密）\",\"user\":\"afxvf364\"},{\"name\":\"反差约炮海角吃瓜\",\"user\":\"maozi9294\"},{\"name\":\"真实乱伦日本AV母亲妈妈近亲\",\"user\":\"meimeisea\"},{\"name\":\"日本无码破解AV精选\",\"user\":\"RBJX668\"},{\"name\":\"🥑牛油果·优质甄选\",\"user\":\"nygsp200\"},{\"name\":\"热门4K高清电影大全\",\"user\":\"rmskgq\"},{\"name\":\"欧美剧情中文网/AV字幕精选\",\"user\":\"Japanfc22\"},{\"name\":\"太古体育冠名/三级电影精品复古世家/TG/电子/真人/捕鱼\",\"user\":\"SJAV66\"},{\"name\":\"门槛哥甄选 抖音推特快手网红集中地\",\"user\":\"mkg004\"},{\"name\":\"喷水‖高潮‖抽搐 ‖stripchat直播录播\",\"user\":\"penchougoubl\"},{\"name\":\"橙涩优选 福利姬 ‖ ST站\",\"user\":\"chengseyouxuan\"},{\"name\":\"薯条舞蹈综合交流（抖音风、韩舞、裸舞、舞团、各类裸舞一站式整合）\",\"user\":\"shutiaowudao\"},{\"name\":\"🔴 Stripchat | ST放映厅\",\"user\":\"Stripchat57\"},{\"name\":\"哆乐盒子｜直播｜ST｜大秀\",\"user\":\"duolaxiazi1\"},{\"name\":\"福利姬全套合集（重生）\",\"user\":\"flj42\"},{\"name\":\"#stripchat/回放/直播/录播\",\"user\":\"laochijialubo\"},{\"name\":\"进击的福利姬\",\"user\":\"fjl15\"},{\"name\":\"少妇|反差|母狗\",\"user\":\"se55524\"},{\"name\":\"抖音网红反差直播\",\"user\":\"douyin36868\"},{\"name\":\"福利姬反差露出\",\"user\":\"mygroupgdfxj\"},{\"name\":\"|韩国女主播||Korean Bj||KBJ||露逼||SVIP|\",\"user\":\"kbjsvipcut\"},{\"name\":\"国产骚货母狗\",\"user\":\"frdhth\"},{\"name\":\"141🔹C🔹打 🍌時間 / HandJob Moment\",\"user\":\"ZH_00000046\"}]}"
+    },
+    {
+      "key": "zakajavdb",
+      "name": "🔞JAVDB┃磁力自动离线",
+      "api": "csp_ZakaJavdbAmns",
+      "ext": ""
+    },
+    {
+      "key": "zakajavbus",
+      "name": "🔞JAVBUS┃磁力自动离线",
+      "api": "csp_ZakaJavbusAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaLiveTv",
+      "name": "📡电视直播┃110台",
+      "api": "csp_ZakaLiveTvAmns",
+      "ext": ""
+    },
+    {
+      "key": "thdh",
+      "name": "🔞探花短视频┃thdh",
+      "api": "csp_ZakaThdhApp",
+      "ext": "{\"host\":\"https://thdhhaj.xyz\",\"brand\":\"🔞 探花短视频\",\"tg\":\"https://t.me/+3t5XRPPo9mlkZDRl\"}"
+    },
+    {
+      "key": "qishe",
+      "name": "🔞妻社┃qishe",
+      "api": "csp_ZakaQiSheAmns",
+      "ext": "{\"host\":\"https://qs.qsh52693.org.cn\",\"brand\":\"🔞 妻社\",\"tg\":\"https://t.me/+3t5XRPPo9mlkZDRl\"}"
+    },
+    {
+      "key": "ZakaHjApp",
+      "name": "🔞海角社区┃App版",
+      "api": "csp_ZakaHjAppAmns",
+      "ext": "{\"brand\":\"🔞 海角社区App\",\"tg\":\"https://t.me/+3t5XRPPo9mlkZDRl\"}"
+    },
+    {
+      "key": "Zaka17rip",
+      "name": "🔞17rip┃底部导航分类",
+      "api": "csp_Zaka17ripAmns",
+      "ext": "{\"brand\":\"🔞 17rip\",\"tg\":\"https://t.me/+3t5XRPPo9mlkZDRl\"}"
+    },
+    {
+      "key": "ZakaJavPlay",
+      "name": "🔞JavPlay┃免登录720",
+      "api": "csp_ZakaJa6playAmns",
+      "ext": ""
+    },
+    {
+      "key": "ZakaJavguru",
+      "name": "🔞JavGuru┃六线自动切",
+      "api": "csp_ZakaJavguruAmns",
+      "ext": ""
+    },
+    {
+      "key": "Zaka52av",
+      "name": "🔞52AV┃華語論壇",
+      "api": "csp_Zaka52avAmns",
+      "ext": ""
+    },
+    {
+      "key": "hgkpz",
+      "name": "🔞黄瓜┃黄瓜看片",
+      "api": "csp_ZakaHgkpzAmns",
+      "ext": ""
+    },
+    {
+      "key": "Wukong",
+      "name": "🔞悟空传媒",
+      "api": "csp_Wukong",
+      "ext": ""
+    },
+    {
+      "key": "Chengren91",
+      "name": "🔞91成人",
+      "api": "csp_Chengren91",
+      "ext": ""
+    },
+    {
+      "key": "hstv",
+      "name": "🔞HSTV",
+      "api": "csp_Hstv",
+      "ext": "{}"
+    },
+    {
+      "key": "ZakaChaoliu",
+      "name": "🔞潮流AV(JAR)",
+      "api": "csp_ZakaChaoliu",
+      "ext": "{}"
+    },
+    {
+      "key": "YzAikan",
+      "name": "柚子爱看",
+      "api": "csp_YzAikan",
+      "ext": ""
+    },
+    {
+      "key": "One",
+      "name": "🔞一点播",
+      "api": "csp_One",
+      "ext": ""
+    },
+    {
+      "key": "EroShort",
+      "name": "🔞EroShort",
+      "api": "csp_EroShort",
+      "ext": ""
+    },
+    {
+      "key": "Xhs",
+      "name": "Xhs",
+      "api": "csp_Xhs",
+      "ext": ""
+    },
+    {
+      "key": "go_tingshu",
+      "name": "听书",
+      "api": "csp_TingShu",
+      "ext": "{}"
+    }
+  ]
+}

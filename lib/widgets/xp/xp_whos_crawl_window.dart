@@ -1,0 +1,1166 @@
+import 'dart:async';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/material.dart';
+
+import '../../actress/whos_crawl_service.dart';
+import '../../actress/whos_crawl_settings.dart';
+import '../../actress/whos_parse.dart' show WhosActressEntry;
+import '../../models.dart' show SourceSite;
+import 'xp_import_progress_dialog.dart';
+import 'xp_window_kit.dart';
+
+/// 爬取目标站清单的缺省装配（回移植版）：whos 本站打头，
+/// 其余按魔蚁站表（SourceSite 已知站：内置视频区 + 导入站）
+/// 组装；引擎口径按导入类型判（py→Python 蜘蛛、jar→Java
+/// 蜘蛛、其余已知站→蜘蛛层统一客户端）。站根取登记描述里
+/// 第一个 http(s) 地址，拿不到为空（引擎回落 whos 本站根）。
+Future<List<WhosCrawlTargetSite>> loadDefaultWhosCrawlTargetSites() async {
+  final sites = <WhosCrawlTargetSite>[WhosCrawlTargetSite.whosDefault];
+  try {
+    final seen = <String>{WhosCrawlTargetSite.whosDefault.id};
+    final all = <SourceSite>[
+      ...SourceSite.values.where((site) => site.isVideoSection),
+      ...SourceSite.importedSites.values,
+    ];
+    for (final site in all) {
+      if (!seen.add(site.id)) continue;
+      var base = '';
+      for (final part in site.description.split(RegExp(r'[;；,\s]+'))) {
+        final candidate = part.trim();
+        if (candidate.startsWith('http://') ||
+            candidate.startsWith('https://')) {
+          base = candidate;
+          break;
+        }
+      }
+      sites.add(
+        WhosCrawlTargetSite(
+          id: site.id,
+          name: site.name,
+          baseUrl: base,
+          engine: switch (site.importType) {
+            'py' => WhosCrawlEngine.python,
+            'jar' => WhosCrawlEngine.java,
+            'html' => WhosCrawlEngine.unsupported,
+            _ => WhosCrawlEngine.spider,
+          },
+        ),
+      );
+    }
+  } catch (_) {
+    // 站表读不出来就只给 whos 本站，窗口照常能开能爬。
+  }
+  return sites;
+}
+
+/// 一键爬取窗口的显隐/最小化状态（进程级单例）：窗口只是
+/// 服务的脸——关窗、最小化都不碰任务本体（任务在
+/// [WhosCrawlService] 里跑，与弹窗生命周期脱钩，照导入流
+/// 2026-12-02 定版口径）。
+class WhosCrawlWindowController {
+  WhosCrawlWindowController._();
+
+  static final WhosCrawlWindowController instance =
+      WhosCrawlWindowController._();
+
+  final ValueNotifier<bool> visible = ValueNotifier(false);
+  final ValueNotifier<bool> minimized = ValueNotifier(false);
+
+  void show() {
+    minimized.value = false;
+    visible.value = true;
+  }
+
+  void hide() {
+    visible.value = false;
+    minimized.value = false;
+  }
+
+  void minimize() {
+    if (visible.value) minimized.value = true;
+  }
+
+  void restore() {
+    minimized.value = false;
+  }
+}
+
+/// 窗口宿主：挂在女优库页 body 的 Stack 顶层。不可见时零占位；
+/// 最小化时只剩右下角悬浮小条（点开还原）；展开时是居中
+/// XP 窗口（上方设置区＋下方日志框，同一窗口上下两区——
+/// 2026-12-03 布局定版，先前「选择面/进度面互切」口径作废）。
+class WhosCrawlWindowHost extends StatelessWidget {
+  const WhosCrawlWindowHost({super.key, this.service, this.targetSitesLoader});
+
+  /// 测试注入用；缺省走进程级单例服务。
+  final WhosCrawlService? service;
+
+  /// 目标站点清单装配（测试注入用）；缺省走
+  /// [loadDefaultWhosCrawlTargetSites]（影视站点列表现行表）。
+  final Future<List<WhosCrawlTargetSite>> Function()? targetSitesLoader;
+
+  WhosCrawlService get _service => service ?? WhosCrawlService.instance;
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = WhosCrawlWindowController.instance;
+    return ValueListenableBuilder<bool>(
+      valueListenable: controller.visible,
+      builder: (context, visible, _) {
+        if (!visible) return const SizedBox.shrink();
+        return ValueListenableBuilder<bool>(
+          valueListenable: controller.minimized,
+          builder: (context, minimized, _) {
+            if (minimized) return _buildMiniBar(context);
+            return Positioned.fill(
+              child: Container(
+                color: const Color(0x55000000),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 20,
+                ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.of(context).size.height * 0.92,
+                    ),
+                    child: XpSurfaceScope(
+                      darkSurface: false,
+                      child: _WhosCrawlWindow(
+                        service: _service,
+                        targetSitesLoader: targetSitesLoader,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildMiniBar(BuildContext context) {
+    final controller = WhosCrawlWindowController.instance;
+    return Positioned(
+      right: 12,
+      bottom: 12,
+      child: ValueListenableBuilder<WhosCrawlState>(
+        valueListenable: _service.state,
+        builder: (context, state, _) {
+          final pct = state.runFraction == null
+              ? ''
+              : ' ${(state.runFraction! * 100).toStringAsFixed(0)}%';
+          final label = state.running
+              ? 'whos 爬取中$pct'
+              : state.runState == WhosCrawlRunState.completed
+              ? 'whos 爬取完成'
+              : 'whos 爬取已停';
+          return GestureDetector(
+            key: const ValueKey('whos-mini-bar'),
+            onTap: controller.restore,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                gradient: XpPalette.titleGradient,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: XpPalette.frameBlue, width: 1.5),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x55000000),
+                    blurRadius: 10,
+                    offset: Offset(0, 3),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.cloud_download_outlined,
+                    size: 16,
+                    color: Colors.white,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _WhosCrawlWindow extends StatefulWidget {
+  const _WhosCrawlWindow({required this.service, this.targetSitesLoader});
+
+  final WhosCrawlService service;
+  final Future<List<WhosCrawlTargetSite>> Function()? targetSitesLoader;
+
+  @override
+  State<_WhosCrawlWindow> createState() => _WhosCrawlWindowState();
+}
+
+class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
+  WhosCrawlService get _service => widget.service;
+
+  WhosCrawlSettings _settings = WhosCrawlSettings();
+  bool _loaded = false;
+  String _saveDir = '';
+  List<WhosActressEntry> _roster = const [];
+  List<WhosCrawlTargetSite> _targetSites = const [
+    WhosCrawlTargetSite.whosDefault,
+  ];
+  String? _notice;
+
+  final _actressCtrl = TextEditingController();
+  final _videoStartCtrl = TextEditingController();
+  final _videoCountCtrl = TextEditingController();
+  final _framesStartCtrl = TextEditingController();
+  final _framesCountCtrl = TextEditingController();
+  final _topicsStartCtrl = TextEditingController();
+  final _topicsCountCtrl = TextEditingController();
+  final _actressLimitCtrl = TextEditingController();
+  final _fullActressLimitCtrl = TextEditingController();
+  final _threadsCtrl = TextEditingController();
+  final _logScroll = ScrollController();
+  final _watch = Stopwatch();
+  Timer? _ticker;
+  int _lastLogCount = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+    _service.logLines.addListener(_onLogChanged);
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _watch.isRunning) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _service.logLines.removeListener(_onLogChanged);
+    _ticker?.cancel();
+    for (final c in [
+      _actressCtrl,
+      _videoStartCtrl,
+      _videoCountCtrl,
+      _framesStartCtrl,
+      _framesCountCtrl,
+      _topicsStartCtrl,
+      _topicsCountCtrl,
+      _actressLimitCtrl,
+      _fullActressLimitCtrl,
+      _threadsCtrl,
+    ]) {
+      c.dispose();
+    }
+    _logScroll.dispose();
+    super.dispose();
+  }
+
+  void _onLogChanged() {
+    final count = _service.logLines.value.length;
+    if (count == _lastLogCount) return;
+    _lastLogCount = count;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_logScroll.hasClients) {
+        _logScroll.jumpTo(_logScroll.position.maxScrollExtent);
+      }
+    });
+  }
+
+  Future<void> _load() async {
+    await _service.ensureInitialized();
+    final settings = await WhosCrawlSettings.load();
+    final dir = await WhosSavePath.resolveDir();
+    final roster = await _service.loadRoster();
+    var targetSites = const <WhosCrawlTargetSite>[
+      WhosCrawlTargetSite.whosDefault,
+    ];
+    try {
+      final loaded = await (widget.targetSitesLoader ??
+          loadDefaultWhosCrawlTargetSites)();
+      if (loaded.isNotEmpty) targetSites = loaded;
+    } catch (_) {
+      // 站点清单读不出来就只剩 whos 本站一项。
+    }
+    if (!mounted) return;
+    setState(() {
+      _settings = settings;
+      _saveDir = dir;
+      _roster = roster;
+      _targetSites = targetSites;
+      _loaded = true;
+      _actressCtrl.text = settings.actressName;
+      _videoStartCtrl.text = '${settings.videoStartPage}';
+      _videoCountCtrl.text = settings.videoPageLimit == null
+          ? ''
+          : '${settings.videoPageLimit}';
+      _framesStartCtrl.text = '${settings.framesStartPage}';
+      _framesCountCtrl.text = settings.framesPageLimit == null
+          ? ''
+          : '${settings.framesPageLimit}';
+      _topicsStartCtrl.text = '${settings.topicsStartPage}';
+      _topicsCountCtrl.text = settings.topicsPageLimit == null
+          ? ''
+          : '${settings.topicsPageLimit}';
+      _actressLimitCtrl.text = settings.actressPageLimit == null
+          ? ''
+          : '${settings.actressPageLimit}';
+      _fullActressLimitCtrl.text = settings.fullActressPageLimit == null
+          ? ''
+          : '${settings.fullActressPageLimit}';
+      _threadsCtrl.text = '${settings.threadCount}';
+    });
+  }
+
+  int? _intOf(TextEditingController c) {
+    final v = int.tryParse(c.text.trim());
+    return (v == null || v <= 0) ? null : v;
+  }
+
+  int _startOf(TextEditingController c) => _intOf(c) ?? 1;
+
+  /// 当前选中的目标站（设置里存的 id 已不在清单里——站被
+  /// 删了——就回落清单第一项，不许下拉框对不上值崩掉）。
+  WhosCrawlTargetSite get _selectedTarget {
+    for (final site in _targetSites) {
+      if (site.id == _settings.targetSiteId) return site;
+    }
+    return _targetSites.first;
+  }
+
+  WhosCrawlSettings _collect() {
+    final s = _settings;
+    final target = _selectedTarget;
+    s.targetSiteId = target.id;
+    s.targetSiteName = target.name;
+    s.targetEngine = target.engine;
+    // 站没登记网址：落字成 whos 本站根，设置里记的就是
+    // 实际要爬的根，别留空让引擎猜。
+    s.targetBaseUrl = target.baseUrl.isEmpty
+        ? whosDefaultBaseUrl
+        : target.baseUrl;
+    s.actressName = _actressCtrl.text.trim();
+    s.videoStartPage = _startOf(_videoStartCtrl);
+    s.videoPageLimit = _intOf(_videoCountCtrl);
+    s.framesStartPage = _startOf(_framesStartCtrl);
+    s.framesPageLimit = _intOf(_framesCountCtrl);
+    s.topicsStartPage = _startOf(_topicsStartCtrl);
+    s.topicsPageLimit = _intOf(_topicsCountCtrl);
+    s.actressPageLimit = _intOf(_actressLimitCtrl);
+    s.fullActressPageLimit = _intOf(_fullActressLimitCtrl);
+    s.threadCount = (_intOf(_threadsCtrl) ?? 3).clamp(1, 10);
+    return s;
+  }
+
+  Future<void> _pickSaveDir() async {
+    try {
+      final picked = await getDirectoryPath(
+        initialDirectory: _saveDir.isEmpty ? null : _saveDir,
+        confirmButtonText: '就存这里',
+      );
+      if (picked == null || picked.isEmpty) return;
+      await WhosSavePath.storeDir(picked);
+      if (!mounted) return;
+      setState(() {
+        _saveDir = picked;
+        _notice = '保存路径已改：$picked';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _notice = '选文件夹失败：${e.toString().split('\n').first}');
+    }
+  }
+
+  Future<void> _start() async {
+    final settings = _collect();
+    _watch
+      ..reset()
+      ..start();
+    await _service.start(settings);
+    _watch.stop();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _confirmClearWork() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('清空断点？'),
+        content: const Text(
+          '已爬到的页和条目记录会清掉，下次从头爬。已经并进库里的数据不动。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('不清空'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await _service.clearWork();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = WhosCrawlWindowController.instance;
+    return XpWindowFrame(
+      maxWidth: 560,
+      child: ValueListenableBuilder<WhosCrawlState>(
+        valueListenable: _service.state,
+        builder: (context, state, _) {
+          final running = state.running;
+          if (running && !_watch.isRunning) _watch.start();
+          if (!running && _watch.isRunning) _watch.stop();
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              XpTitleBar(
+                title: '一键爬取 whos 女优库',
+                onMinimize: controller.minimize,
+                onClose: controller.hide,
+                minimizeButtonKey: const ValueKey('whos-minimize'),
+                closeButtonKey: const ValueKey('whos-close'),
+              ),
+              // 按钮行固定在标题栏正下方（窗口顶部）、不进滚动区：
+              // 设置再长、窗再矮，「开始爬取」也常驻可见可点。
+              // （真机四报件一先修成固定底栏，2026-12-04 用户
+              // 亲口纠正：启动要固定到上面——以此为准。）
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                child: _buildButtons(state),
+              ),
+              // 进度区同样固定在按钮行下方、不进滚动区（用户
+              // 2026-12-05 实报：旧布局把进度与日志排在长长的
+              // 设置表单下面，爬起来全被挤出可视区看不见）。
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                child: _buildProgressZone(state),
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // 爬取中设置本来就锁定不可改：整块表单收起
+                      // 成一行摘要，把可视区让给日志；停下后表单
+                      // 原样回来（输入框控制器都在状态里、值不丢）。
+                      if (running)
+                        _buildRunningSummary()
+                      else
+                        _buildSettingsZone(running),
+                      const SizedBox(height: 10),
+                      _buildLogBox(height: running ? 250 : 170),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // 上半部：设置区（爬取进行中置灰锁住，停下/取消后解锁）
+  // ---------------------------------------------------------------------
+
+  Widget _buildSettingsZone(bool running) {
+    return Opacity(
+      opacity: running ? 0.55 : 1,
+      child: AbsorbPointer(
+        absorbing: running,
+        child: XpInsetPanel(
+          child: !_loaded
+              ? const Text('正在读上次的设置…')
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildTargetSiteRow(),
+                    const SizedBox(height: 10),
+                    const Text(
+                      '爬取模式',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        _modeChip(WhosCrawlMode.full, '整站全量'),
+                        _modeChip(WhosCrawlMode.category, '按分类'),
+                        _modeChip(WhosCrawlMode.actress, '按女优'),
+                      ],
+                    ),
+                    if (_settings.mode == WhosCrawlMode.category)
+                      _buildCategoryChecks(),
+                    if (_settings.mode == WhosCrawlMode.actress)
+                      _buildActressPicker(),
+                    const SizedBox(height: 10),
+                    _buildPageFields(),
+                    const SizedBox(height: 10),
+                    _buildSavePathRow(),
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+
+  /// 站点筛选框（用户令：在「爬取模式」前面）：对接影视
+  /// 站点列表——列表里有几个站就列几个，选中哪个站就以
+  /// 该站为爬取目标（引擎目标站参数在开始时随设置带下）。
+  Widget _buildTargetSiteRow() {
+    final selected = _selectedTarget;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Text(
+          '目标站点',
+          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+        ),
+        const SizedBox(height: 6),
+        DropdownButton<String>(
+          key: const ValueKey('whos-target-site'),
+          value: selected.id,
+          isExpanded: true,
+          items: [
+            for (final site in _targetSites)
+              DropdownMenuItem(
+                value: site.id,
+                child: Text(site.name, style: const TextStyle(fontSize: 13)),
+              ),
+          ],
+          onChanged: (id) {
+            if (id == null) return;
+            setState(() {
+              for (final site in _targetSites) {
+                if (site.id == id) {
+                  _settings.targetSiteId = site.id;
+                  _settings.targetSiteName = site.name;
+                  _settings.targetBaseUrl = site.baseUrl;
+                  _settings.targetEngine = site.engine;
+                }
+              }
+            });
+          },
+        ),
+        // 引擎口径如实标在站名下面：这个站爬取时走哪台
+        // 引擎，用户点开始前就看得见（补令口径）。
+        Text(
+          selected.engine == WhosCrawlEngine.unsupported
+              ? '这个站的登记类型在本机还没有可调用的爬虫引擎，点开始会被拦下并说明原因。'
+              : '这个站走${WhosCrawlEngine.labelOf(selected.engine)}取数。',
+          style: const TextStyle(fontSize: 12, color: Color(0xFF666666)),
+        ),
+        if (selected.engine == WhosCrawlEngine.dedicated &&
+            selected.baseUrl.isEmpty)
+          const Text(
+            '这个站没登记网址，爬取时按 whos.tv 的地址走。',
+            style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
+          ),
+      ],
+    );
+  }
+
+  Widget _modeChip(WhosCrawlMode mode, String label) {
+    final selected = _settings.mode == mode;
+    return GestureDetector(
+      key: ValueKey('whos-mode-${mode.name}'),
+      onTap: () => setState(() {
+        _settings.mode = mode;
+      }),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFF2F6DB3) : Colors.white,
+          borderRadius: BorderRadius.circular(3),
+          border: Border.all(color: XpPalette.buttonBorder),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            color: selected ? Colors.white : Colors.black,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _checkRow(
+    String label,
+    bool value,
+    ValueChanged<bool> onChanged, {
+    Key? key,
+  }) {
+    return GestureDetector(
+      key: key,
+      behavior: HitTestBehavior.opaque,
+      onTap: () => onChanged(!value),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Checkbox(
+            value: value,
+            onChanged: (v) => onChanged(v ?? false),
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          Text(label, style: const TextStyle(fontSize: 13)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCategoryChecks() {
+    final s = _settings;
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _checkRow('影片库（视频列表＋详情补全）', s.catVideoLibrary, (v) {
+            setState(() {
+              _settings.catVideoLibrary = v;
+            });
+          }, key: const ValueKey('whos-cat-videos')),
+          const SizedBox(height: 4),
+          const Text('专题分类', style: TextStyle(fontSize: 12)),
+          Wrap(
+            spacing: 4,
+            children: [
+              for (final cat in whosTopicCats)
+                _checkRow(cat.label, s.catTopicCats.contains(cat.slug), (v) {
+                  setState(() {
+                    v
+                        ? s.catTopicCats.add(cat.slug)
+                        : s.catTopicCats.remove(cat.slug);
+                  });
+                }),
+            ],
+          ),
+          const Text('帧探索维度', style: TextStyle(fontSize: 12)),
+          Wrap(
+            spacing: 4,
+            children: [
+              for (final dim in whosFrameDims)
+                _checkRow(dim.label, s.catFrameDims.contains(dim.slug), (v) {
+                  setState(() {
+                    v
+                        ? s.catFrameDims.add(dim.slug)
+                        : s.catFrameDims.remove(dim.slug);
+                  });
+                }),
+            ],
+          ),
+          const Text('排行榜', style: TextStyle(fontSize: 12)),
+          Wrap(
+            spacing: 4,
+            children: [
+              for (final sub in whosRankingSubs)
+                _checkRow(sub.label, s.catRankingSubs.contains(sub.slug), (
+                  v,
+                ) {
+                  setState(() {
+                    v
+                        ? s.catRankingSubs.add(sub.slug)
+                        : s.catRankingSubs.remove(sub.slug);
+                  });
+                }),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActressPicker() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: _textField(
+                  _actressCtrl,
+                  '女优名（手输或右边从索引选）',
+                  key: const ValueKey('whos-actress-name'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (_roster.isNotEmpty)
+                DropdownButton<String>(
+                  hint: const Text('从索引选', style: TextStyle(fontSize: 13)),
+                  items: [
+                    for (final e in _roster.take(500))
+                      DropdownMenuItem(
+                        value: e.name,
+                        child: Text(
+                          '${e.name}（${e.count}）',
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ),
+                  ],
+                  onChanged: (name) {
+                    if (name == null) return;
+                    setState(() => _actressCtrl.text = name);
+                  },
+                )
+              else
+                const Text(
+                  '（索引还没爬，先手输名字）',
+                  style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              const Text('她的页数上限', style: TextStyle(fontSize: 13)),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 76,
+                child: _textField(
+                  _actressLimitCtrl,
+                  '全部',
+                  numeric: true,
+                  key: const ValueKey('whos-actress-limit'),
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Text('页（空＝全部）', style: TextStyle(fontSize: 12)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPageFields() {
+    final mode = _settings.mode;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            const Text('并发线程', style: TextStyle(fontSize: 13)),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 76,
+              child: _textField(
+                _threadsCtrl,
+                '3',
+                numeric: true,
+                key: const ValueKey('whos-threads'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            const Text(
+              '（1–10，同时取页的路数）',
+              style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (mode != WhosCrawlMode.actress) ...[
+          Row(
+            children: [
+              const Text('影片起始页', style: TextStyle(fontSize: 13)),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 76,
+                child: _textField(
+                  _videoStartCtrl,
+                  '1',
+                  numeric: true,
+                  key: const ValueKey('whos-video-start'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              const Text('爬', style: TextStyle(fontSize: 13)),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 76,
+                child: _textField(
+                  _videoCountCtrl,
+                  '全部',
+                  numeric: true,
+                  key: const ValueKey('whos-video-count'),
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Text('页（空＝全部）', style: TextStyle(fontSize: 12)),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              const Text('帧起始页', style: TextStyle(fontSize: 13)),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 64,
+                child: _textField(_framesStartCtrl, '1', numeric: true),
+              ),
+              const SizedBox(width: 12),
+              const Text('爬', style: TextStyle(fontSize: 13)),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 64,
+                child: _textField(_framesCountCtrl, '全部', numeric: true),
+              ),
+              const SizedBox(width: 6),
+              const Text('页', style: TextStyle(fontSize: 12)),
+              const SizedBox(width: 16),
+              const Text('专题起始页', style: TextStyle(fontSize: 13)),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 64,
+                child: _textField(_topicsStartCtrl, '1', numeric: true),
+              ),
+              const SizedBox(width: 12),
+              const Text('爬', style: TextStyle(fontSize: 13)),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 64,
+                child: _textField(_topicsCountCtrl, '全部', numeric: true),
+              ),
+              const SizedBox(width: 6),
+              const Text('页', style: TextStyle(fontSize: 12)),
+            ],
+          ),
+        ],
+        if (mode == WhosCrawlMode.full) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              const Text('每位女优页数上限', style: TextStyle(fontSize: 13)),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 76,
+                child: _textField(
+                  _fullActressLimitCtrl,
+                  '全部',
+                  numeric: true,
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Text('页（空＝全部）', style: TextStyle(fontSize: 12)),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildSavePathRow() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            const Text(
+              '保存路径',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+            ),
+            const SizedBox(width: 8),
+            XpSilverButton(
+              label: '选择文件夹',
+              width: 96,
+              height: 26,
+              fontSize: 12,
+              onTap: () => unawaited(_pickSaveDir()),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          _saveDir.isEmpty ? '正在解析…' : _saveDir,
+          style: const TextStyle(fontSize: 12, color: Color(0xFF333333)),
+        ),
+        const Text(
+          '库文件就一个：whos女优库.db（＋同名 .sql），越爬越全、再爬只并入不覆盖。',
+          style: TextStyle(fontSize: 12, color: Color(0xFF666666)),
+        ),
+        if (_notice != null) ...[
+          const SizedBox(height: 2),
+          Text(
+            _notice!,
+            style: const TextStyle(fontSize: 12, color: Color(0xFF2F6DB3)),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _textField(
+    TextEditingController controller,
+    String hint, {
+    bool numeric = false,
+    Key? key,
+  }) {
+    return TextField(
+      key: key,
+      controller: controller,
+      keyboardType: numeric ? TextInputType.number : TextInputType.text,
+      style: const TextStyle(fontSize: 13, color: Colors.black),
+      decoration: InputDecoration(
+        hintText: hint,
+        hintStyle: const TextStyle(fontSize: 12, color: Color(0xFF888888)),
+        isDense: true,
+        filled: true,
+        fillColor: Colors.white,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+        border: const OutlineInputBorder(
+          borderSide: BorderSide(color: Color(0xFF9A968A)),
+          borderRadius: BorderRadius.zero,
+        ),
+        enabledBorder: const OutlineInputBorder(
+          borderSide: BorderSide(color: Color(0xFF9A968A)),
+          borderRadius: BorderRadius.zero,
+        ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // 进度区：页数百分比＋绿色分段条＋分阶段
+  // ---------------------------------------------------------------------
+
+  Widget _buildProgressZone(WhosCrawlState state) {
+    final fraction = state.runFraction;
+    final pct = fraction == null
+        ? ''
+        : '（${(fraction * 100).toStringAsFixed(1)}%）';
+    final eta = estimateImportRemaining(
+      elapsed: _watch.elapsed,
+      fraction: fraction,
+    );
+    return XpInsetPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  state.paused
+                      ? '已暂停 · 已爬 ${state.runDone} / 共 ${state.runTotal} 页$pct'
+                      : state.runTotal > 0
+                      ? '已爬 ${state.runDone} / 共 ${state.runTotal} 页$pct'
+                      : '还没开始',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (state.running)
+                Text(
+                  '剩余约 ${formatImportEta(eta)}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          XpSegmentedProgress(fraction: fraction),
+          if (state.phases.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (final p in state.phases)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 64,
+                      child: Text(
+                        p.phase.label,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight:
+                              state.currentPhase == p.phase &&
+                                  state.running
+                              ? FontWeight.w700
+                              : FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: XpSegmentedProgress(
+                        fraction: p.fraction,
+                        height: 11,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      p.total > 0 ? '${p.done}/${p.total}' : '${p.done}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+          if (state.storeSummary.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              state.storeSummary,
+              style: const TextStyle(fontSize: 12, color: Color(0xFF555555)),
+            ),
+          ],
+          if (state.error != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              state.error!,
+              style: const TextStyle(fontSize: 12, color: Color(0xFFB00020)),
+            ),
+          ] else if (state.message != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              state.message!,
+              style: const TextStyle(fontSize: 12, color: Color(0xFF1B5E20)),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // 下半部：日志框（内嵌白底、黑字、一行一条、自动滚到底）
+  // ---------------------------------------------------------------------
+
+  /// 爬取中设置表单收起后的一行摘要：目标站＋模式＋并发数，
+  /// 让用户知道这轮在按什么爬，设置本体停下后回来再改。
+  Widget _buildRunningSummary() {
+    final modeLabel = switch (_settings.mode) {
+      WhosCrawlMode.full => '整站全量',
+      WhosCrawlMode.category => '按分类',
+      WhosCrawlMode.actress => '按女优',
+    };
+    return XpInsetPanel(
+      child: Text(
+        '正在爬取：${_selectedTarget.name} · $modeLabel · '
+        '并发 ${_settings.effectiveThreadCount} 线程'
+        '（设置已锁定，停下后可改）',
+        style: const TextStyle(fontSize: 12.5),
+      ),
+    );
+  }
+
+  Widget _buildLogBox({double height = 170}) {
+    return Container(
+      key: const ValueKey('whos-log-box'),
+      height: height,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: const Color(0xFF7A766A)),
+        boxShadow: const [
+          BoxShadow(color: Color(0x33000000), offset: Offset(1, 1)),
+        ],
+      ),
+      child: ValueListenableBuilder<List<String>>(
+        valueListenable: _service.logLines,
+        builder: (context, lines, _) {
+          if (lines.isEmpty) {
+            return const Padding(
+              padding: EdgeInsets.all(8),
+              child: Text(
+                '日志会打在这里：正在爬的女优、番号、页码，每条成功/失败都如实记。',
+                style: TextStyle(fontSize: 12, color: Color(0xFF888888)),
+              ),
+            );
+          }
+          return ListView.builder(
+            key: const ValueKey('whos-log-list'),
+            controller: _logScroll,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            itemCount: lines.length,
+            itemBuilder: (context, index) => Text(
+              lines[index],
+              style: const TextStyle(
+                fontSize: 12,
+                height: 1.35,
+                color: Colors.black,
+                fontFamily: 'monospace',
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildButtons(WhosCrawlState state) {
+    return Row(
+      children: [
+        if (state.running) ...[
+          XpSilverButton(
+            label: state.paused ? '继续' : '暂停',
+            width: 96,
+            onTap: state.paused ? _service.resume : _service.pause,
+            buttonKey: const ValueKey('whos-pause'),
+          ),
+          const SizedBox(width: 10),
+          XpSilverButton(
+            label: '取消爬取',
+            width: 116,
+            onTap: _service.cancel,
+            buttonKey: const ValueKey('whos-cancel'),
+          ),
+        ] else ...[
+          XpSilverButton(
+            label: state.hasResumableWork ? '继续爬取' : '开始爬取',
+            width: 116,
+            onTap: () => unawaited(_start()),
+            buttonKey: const ValueKey('whos-start'),
+          ),
+          const SizedBox(width: 10),
+          if (state.hasResumableWork)
+            XpSilverButton(
+              label: '清空断点',
+              width: 96,
+              onTap: () => unawaited(_confirmClearWork()),
+            ),
+        ],
+        // 最小化/关闭不在按钮行再放文字钮：标题栏自带
+        // — / ✕（whos-minimize / whos-close），用户 2026-12-05
+        // 点名重复设计，只留标题栏那套。
+      ],
+    );
+  }
+}
